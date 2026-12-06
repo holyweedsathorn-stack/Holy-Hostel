@@ -1769,8 +1769,13 @@ async function uncollectPayment(bid,pid){
   if(!ok) return;
   const was=p.date;
   const fromCollect=(b.charges||[]).find(c=>c.id==="ota_fee"&&c.src==="collect"&&c.pid===pid);
-  const payments=(b.payments||[]).map(x=>x.id!==pid?x:Object.assign({},x,{status:"pending",date:x.expDate||x.date,amount:fromCollect&&x.expAmount!=null?x.expAmount:x.amount,collectedAt:null,collectedBy:null,uncollectedAt:nowIso(),uncollectedBy:S.uid||null}));
-  await patchBooking(b,fromCollect?{payments,charges:(b.charges||[]).filter(c=>c!==fromCollect)}:{payments},`Uncollected ${money(p.amount)} by ${payLabel(payKey(p))} (was collected ${dmy(was)})`,`Moved back to awaiting collection`);
+  // Undo everything that Collect did as "final amount": its total adjustment and the expected payments it dropped.
+  const adj=(b.charges||[]).find(c=>c.id==="collect_adj"&&c.pid===pid);
+  const restore=fromCollect||adj;
+  const payments=(b.payments||[]).map(x=>x.id===pid?Object.assign({},x,{status:"pending",date:x.expDate||x.date,amount:restore&&x.expAmount!=null?x.expAmount:x.amount,collectedAt:null,collectedBy:null,uncollectedAt:nowIso(),uncollectedBy:S.uid||null})
+    :x.droppedBy===pid?Object.assign({},x,{voided:false,voidReason:null,droppedBy:null}):x);
+  const charges=(b.charges||[]).filter(c=>c!==fromCollect&&c!==adj);
+  await patchBooking(b,restore?{payments,charges}:{payments},`Uncollected ${money(p.amount)} by ${payLabel(payKey(p))} (was collected ${dmy(was)})`,`Moved back to awaiting collection`);
 }
 async function collectPayment(bid,pid){
   const b=S.bookings.find(x=>x.id===bid); if(!b) return;
@@ -1780,7 +1785,7 @@ async function collectPayment(bid,pid){
     <div class="seg" role="radiogroup" aria-label="Payment type">${PAY.filter(m=>DESK.includes(m.k)||m.k==="ota").map(m=>`<label class="pm-${m.k}"><input type="radio" name="c-method" id="c-m-${m.k}" value="${m.k}" ${m.k===payKey(p)?"checked":""}><span>${m.label}</span></label>`).join("")}</div>
     <div class="grid-form" style="margin-top:10px;grid-template-columns:1fr 1fr"><label class="field"><span>Amount received (฿)</span><input type="number" id="col-amt" min="0" step="0.01" value="${f2(p.amount)}"></label>
     <label class="field"><span>Date received</span>${dateField("col-date",S.today,"")}</label></div>
-    ${b.channel!=="walkin"&&b.channel!=="direct"&&!folio(b).fee?`<p class="muted" style="margin:8px 0 0;font-size:.85rem">If ${esc(chanLabel(b.channel))} paid out less than ${money(p.amount)}, the difference is recorded as OTA commission, so the balance stays at ฿0.</p>`:""}`,"Collect");
+    <p class="muted" style="margin:8px 0 0;font-size:.85rem"><b>The amount received is the final total.</b> Nothing is left owing afterwards: the booking total is adjusted to what was paid, and the room price stays on record.${b.channel!=="walkin"&&b.channel!=="direct"&&!folio(b).fee?` If ${esc(chanLabel(b.channel))} paid out less than ${money(p.amount)}, the difference is recorded as OTA commission.`:""}</p>`,"Collect");
   if(!ok) return;
   const mk=(document.querySelector('input[name="c-method"]:checked')||{}).value||payKey(p);
   const amt=r2(Math.max(0,+($("#col-amt")||{}).value||0));
@@ -1789,7 +1794,21 @@ async function collectPayment(bid,pid){
   const payments=(b.payments||[]).map(x=>x.id!==pid?x:Object.assign({},x,{mk,method:payLabel(mk),amount:amt,status:"collected",expDate:x.expDate||x.date,expAmount:x.expAmount!=null?x.expAmount:x.amount,date:day,collectedAt:nowIso(),collectedBy:S.uid||null}));
   const patch={payments}, diff=r2(p.amount-amt), ota=b.channel!=="walkin"&&b.channel!=="direct";
   if(ota&&mk==="ota"&&diff>=0.01&&!folio(b).fee) patch.charges=(b.charges||[]).filter(c=>c.id!=="ota_fee").concat([{id:"ota_fee",kind:"discount",src:"collect",pid,desc:`Discount · ${chanLabel(b.channel)} commission & fees`,amount:-diff,reason:"OTA commission",date:b.checkIn,by:S.uid||null}]);
-  await patchBooking(b,patch,`Collected ${money(amt)} by ${payLabel(mk)} on ${dmy(day)}${patch.charges?` (${money(diff)} kept by ${chanLabel(b.channel)} recorded as commission)`:""}`,`Collected ${money(amt)}`);
+  // The amount collected is the final total: nothing is owed afterwards. Any other payment still waiting
+  // is dropped, and the booking total is adjusted to what was paid (a discount if less, a charge if more),
+  // so the room price stays on record and the difference shows as its own line.
+  let note="";
+  const dropped=payments.filter(x=>x.id!==pid&&isPending(x));
+  if(dropped.length){ patch.payments=payments.map(x=>x.id!==pid&&isPending(x)?Object.assign({},x,{voided:true,voidReason:"Not needed: final amount collected",droppedBy:pid}):x); note+=` · ${dropped.length} other expected payment${dropped.length===1?"":"s"} dropped`; }
+  const bal=folio(Object.assign({},b,{payments:patch.payments,charges:patch.charges||b.charges||[]})).balance;
+  if(Math.abs(bal)>=0.01){
+    const base=(patch.charges||b.charges||[]).filter(c=>c.id!=="collect_adj");
+    patch.charges=base.concat([bal>0
+      ?{id:"collect_adj",kind:"discount",src:"collect",pid,desc:"Discount · adjusted to amount collected",amount:-bal,reason:"Final amount collected",date:b.checkIn,by:S.uid||null}
+      :{id:"collect_adj",src:"collect",pid,desc:"Adjustment · collected above price",amount:-bal,date:day,by:S.uid||null}]);
+    note+=bal>0?` · total lowered by ${money(bal)} to the amount collected`:` · total raised by ${money(-bal)} to the amount collected`;
+  }
+  await patchBooking(b,patch,`Collected ${money(amt)} by ${payLabel(mk)} on ${dmy(day)}${patch.charges&&diff>=0.01&&ota&&mk==="ota"?` (${money(diff)} kept by ${chanLabel(b.channel)} recorded as commission)`:""}${note}`,`Collected ${money(amt)}`);
 }
 function discPreview(){
   const el=$("#d-preview"); if(!el) return;
