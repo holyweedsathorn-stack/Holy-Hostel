@@ -1078,6 +1078,13 @@ function bkCard(b){ const f=folio(b);
       <div class="bk-money"><span>Total <b class="num">${money(f.total)}</b></span><span class="${f.balance>0?"due":"muted"}">Balance <b class="num">${money(f.balance)}</b></span></div>
       ${pendingOf(b).length||(!isCancel(b.status)&&(b.payments||[]).some(p=>isIncome(p)))||S.canWrite?`<div class="bk-coll">${bkCollect(b)} ${bkDup(b)}</div>`:""}
     </div></article>`; }
+// The Bookings period filter: null for "Any dates", else {from,to}. Day / Week / Month go around S.bkDate,
+// Custom uses S.bkFrom–S.bkTo (same rules as the Today tab: To never before From, at most a year).
+function bkRange(){
+  const per=S.bkPer||"any"; if(per==="any") return null;
+  if(per==="custom"){ const f=validDate(S.bkFrom)?S.bkFrom:S.today, t=validDate(S.bkTo)&&S.bkTo>=f?S.bkTo:f; return {from:f,to:t}; }
+  return periodRange(per,validDate(S.bkDate)?S.bkDate:S.today);
+}
 function vBookings(){
   if(!S.ready) return `<div class="empty">Loading…</div>`;
   setTimeout(backfillThumbs,0);
@@ -1090,8 +1097,15 @@ function vBookings(){
   else if(fs==="cancelled") rows=rows.filter(b=>isCancel(b.status));
   else if(fs==="this_month"){ const m0=T.slice(0,7)+"-01", m1=ymAdd(T.slice(0,7),1)+"-01"; rows=rows.filter(b=>b.checkIn<m1&&b.checkOut>m0); }
   else if(fs!=="all") rows=rows.filter(b=>b.status===fs);
+  // Period: a booking is shown when its stay touches the period (arrival day to departure day, both included).
+  const per=S.bkPer||"any", pr=bkRange();
+  if(pr) rows=rows.filter(b=>validDate(b.checkIn)&&validDate(b.checkOut)&&b.checkIn<=pr.to&&b.checkOut>=pr.from);
+  // Source: Booking.com and Airbnb by the booking's channel; everything else (walk-in, direct, other sites, no channel) is Others.
+  const ch=S.bkCh||"all";
+  if(ch==="booking"||ch==="airbnb") rows=rows.filter(b=>b.channel===ch);
+  else if(ch==="others") rows=rows.filter(b=>b.channel!=="booking"&&b.channel!=="airbnb");
   if(q) rows=rows.filter(b=>[b.guestName,b.phone,b.email,b.otaRef,b.ref,b.nationality,b.idNumber,unitLabel(unitById(b.unitId))].some(v=>String(v||"").toLowerCase().includes(q)));
-  rows.sort((a,b)=>fs==="upcoming"||fs==="this_month"?a.checkIn.localeCompare(b.checkIn):b.checkIn.localeCompare(a.checkIn));
+  rows.sort((a,b)=>fs==="upcoming"||fs==="this_month"||pr?a.checkIn.localeCompare(b.checkIn):b.checkIn.localeCompare(a.checkIn));
   const shown=rows.slice(0,300);
   return `
   <div class="bar-row">
@@ -1099,6 +1113,13 @@ function vBookings(){
     ${S.canWrite?`<button class="btn" data-act="hg-import">Import (Hoteliers Guru / Airbnb)</button>`:""}
     <input type="search" id="q" placeholder="Guest, phone, ref, OTA no., room…" value="${esc(S.q)}" style="max-width:300px" aria-label="Search bookings">
     <select id="fstatus" style="width:auto" aria-label="Filter">${[["upcoming","Upcoming & in house"],["this_month","This month"],["pending","Awaiting collection"],["unpaid","Balance due"],["confirmed","Confirmed"],["checked_in","In house"],["checked_out","Checked out"],["cancelled","Cancelled"],["no_show","No-show"],["all","All (last 13 months)"]].map(([v,l])=>`<option value="${v}" ${v===fs?"selected":""}>${l}</option>`).join("")}</select>
+  </div>
+  <div class="bar-row" style="gap:8px;flex-wrap:wrap;align-items:center">
+    <select id="bk-per" style="width:auto" aria-label="Period">${[["any","Any dates"],["day","Day"],["week","Week"],["month","Month"],["custom","Custom dates"]].map(([v,l])=>`<option value="${v}" ${v===per?"selected":""}>${l}</option>`).join("")}</select>
+    ${per==="custom"?`<span class="muted" style="font-size:.85rem">From</span><span style="width:150px">${dateField("bk-from",pr.from,'aria-label="From date"')}</span><span class="muted" style="font-size:.85rem">to</span><span style="width:150px">${dateField("bk-to",pr.to,'aria-label="To date"')}</span>`
+      :pr?`<span style="width:150px">${dateField("bk-date",S.bkDate||S.today,'aria-label="Date"')}</span>${per!=="day"?`<span class="muted" style="font-size:.85rem">${esc(fd(pr.from))} – ${esc(fd(pr.to))}</span>`:""}`:""}
+    <select id="bk-ch" style="width:auto" aria-label="Source">${[["all","All sources"],["booking","Booking.com"],["airbnb","Airbnb"],["others","Others (walk-in, direct, other sites)"]].map(([v,l])=>`<option value="${v}" ${v===ch?"selected":""}>${l}</option>`).join("")}</select>
+    <span class="muted" style="font-size:.85rem">${rows.length} booking${rows.length===1?"":"s"}${pr?" · stays touching these dates":""}</span>
   </div>
   <section class="panel"><div class="tbl-wrap bk-table"><table>
     <thead><tr><th>Ref</th><th>Passport</th><th>Guest</th><th>Unit</th><th>Arrive</th><th>Depart</th><th class="r">Nights</th><th>Channel</th><th>Status</th><th class="r">Total</th><th class="r">Balance</th><th>To collect</th></tr></thead>
@@ -3147,6 +3168,13 @@ document.addEventListener("change",e=>{
   if(t.name==="chan-basis"){ S.chanBasis=t.value; try{localStorage.setItem("hh-chanbasis",t.value);}catch(_){} render(); return; }
   if(t.name==="rep-scope"){ S.repScope=t.value; try{localStorage.setItem("hh-repscope",t.value);}catch(_){} render(); return; }
   if(t.id==="fstatus"){ S.fstatus=t.value; render(); }
+  // Bookings period and source filters. Picking a period shows every status for it unless a status is chosen.
+  if(t.id==="bk-per"){ S.bkPer=t.value; if(t.value!=="any"&&(S.fstatus==="upcoming"||S.fstatus==="this_month")) S.fstatus="all";
+    if(t.value==="custom"&&!validDate(S.bkFrom)){ S.bkFrom=S.today; S.bkTo=addDays(S.today,6); } render(); return; }
+  if(t.id==="bk-ch"){ S.bkCh=t.value; render(); return; }
+  if(t.id==="bk-date"&&validDate(t.value)){ S.bkDate=t.value; render(); return; }
+  if((t.id==="bk-from"||t.id==="bk-to")&&validDate(t.value)){ if(t.id==="bk-from"){ S.bkFrom=t.value; if(!validDate(S.bkTo)||S.bkTo<t.value) S.bkTo=t.value; } else { S.bkTo=t.value; if(!validDate(S.bkFrom)||S.bkFrom>t.value) S.bkFrom=t.value; }
+    if(nightsBetween(S.bkFrom,S.bkTo)>366){ if(t.id==="bk-from") S.bkTo=addDays(S.bkFrom,366); else S.bkFrom=addDays(S.bkTo,-366); toast("Showing at most one year."); } render(); return; }
   if(t.id==="cal-days"){ S.calDays=+t.value; render(); }
   if(t.id==="cal-jump"&&validDate(t.value)){ S.calStart=t.value; render(); }
   if((t.id==="rep-from"||t.id==="rep-to")&&validDate(t.value)){ S.rep=Object.assign({},S.rep,{[t.id==="rep-from"?"from":"to"]:t.value}); S.repData=null; render(); }
