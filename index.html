@@ -23,7 +23,7 @@
   --bg:#F2F5F4; --surface:#FFFFFF; --surface-2:#F7F9F8; --ink:#14201C; --muted:#5C6A65; --line:#DAE1DE; --line-2:#E8EDEB;
   --accent:#0E6A59; --accent-ink:#FFFFFF; --accent-soft:#DCEEE8;
   --brass:#A8731A; --brass-soft:#F5E9D3;
-  --ok:#1D7A4C; --ok-soft:#DDF1E5; --warn:#9A5B00; --warn-soft:#FBEBD0; --bad:#B3261E; --bad-soft:#F9DEDC; --info:#2C56AE; --info-soft:#DFE7F8;
+  --ok:#1D7A4C; --ok-soft:#DDF1E5; --warn:#9A5B00; --warn-soft:#FBEBD0; --bad:#B3261E; --bad-soft:#F9DEDC; --info:#2C56AE; --info-soft:#DFE7F8; --yel:#9C7A00; --yel-soft:#FAF0C2;
   --weekend:#EEF2F0; --today:#E4F2EC;
   --f-display:"Bricolage Grotesque",ui-sans-serif,system-ui,sans-serif;
   --f-body:"IBM Plex Sans","IBM Plex Sans Thai",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
@@ -34,13 +34,13 @@
   --bg:#0E1412; --surface:#161F1C; --surface-2:#1B2522; --ink:#E3EBE8; --muted:#93A39D; --line:#2B3632; --line-2:#222C29;
   --accent:#43B497; --accent-ink:#04211A; --accent-soft:#17392F;
   --brass:#D9A54A; --brass-soft:#3A2E17;
-  --ok:#52C48C; --ok-soft:#173527; --warn:#E3A23E; --warn-soft:#3A2B12; --bad:#F2766B; --bad-soft:#3E1E1B; --info:#86A6F2; --info-soft:#1C2A47;
+  --ok:#52C48C; --ok-soft:#173527; --warn:#E3A23E; --warn-soft:#3A2B12; --bad:#F2766B; --bad-soft:#3E1E1B; --info:#86A6F2; --info-soft:#1C2A47; --yel:#E2C247; --yel-soft:#3A3314;
   --weekend:#131B18; --today:#16302A; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#0E1412; --surface:#161F1C; --surface-2:#1B2522; --ink:#E3EBE8; --muted:#93A39D; --line:#2B3632; --line-2:#222C29;
   --accent:#43B497; --accent-ink:#04211A; --accent-soft:#17392F;
   --brass:#D9A54A; --brass-soft:#3A2E17;
-  --ok:#52C48C; --ok-soft:#173527; --warn:#E3A23E; --warn-soft:#3A2B12; --bad:#F2766B; --bad-soft:#3E1E1B; --info:#86A6F2; --info-soft:#1C2A47;
+  --ok:#52C48C; --ok-soft:#173527; --warn:#E3A23E; --warn-soft:#3A2B12; --bad:#F2766B; --bad-soft:#3E1E1B; --info:#86A6F2; --info-soft:#1C2A47; --yel:#E2C247; --yel-soft:#3A3314;
   --weekend:#131B18; --today:#16302A; color-scheme:dark}
 
 *{box-sizing:border-box}
@@ -158,6 +158,8 @@ tfoot td{font-weight:600;border-top:1px solid var(--line)}
 .tb.st-confirmed{background:var(--info-soft);color:var(--ink);border-color:var(--info)}
 .tb.st-checked_in{background:var(--ok-soft);color:var(--ink);border-color:var(--ok)}
 .tb.st-checked_out{background:var(--line-2);color:var(--muted);border-color:var(--muted)}
+/* Money still to collect on this stay: yellow, same lightness as the other blocks. */
+.tb.uncol{background:var(--yel-soft);color:var(--ink);border-color:var(--yel)}
 .tb.clipL{border-top-left-radius:0;border-bottom-left-radius:0}
 .tb.hi{outline:3px solid var(--warn);outline-offset:1px;z-index:3}
 .cal-find{position:relative;display:flex;gap:6px;flex:1 1 260px;max-width:360px}
@@ -877,7 +879,7 @@ function vCalendar(){
       const bars=bs.map(b=>{
         const s=Math.max(0,nightsBetween(start,b.checkIn)), e=Math.min(D,nightsBetween(start,b.checkOut)); const l=e-s; if(l<=0) return "";
         const f=folio(b);
-        return `<button class="tb st-${b.status}${b.checkIn<start?" clipL":""}${b.id===S.calHi?" hi":""}" data-bid="${b.id}" style="--s:${s};--l:${l}" data-act="open" data-id="${b.id}" title="${esc(b.guestName)} · ${esc(fd(b.checkIn))}–${esc(fd(b.checkOut))} · ${esc(chanLabel(b.channel))}${f.balance>0?" · "+money(f.balance)+" due":""}">${f.balance>0?'<i class="dot" aria-label="balance due"></i>':""}<span>${esc(b.guestName||"Guest")}</span></button>`;
+        return `<button class="tb st-${b.status}${pendingOf(b).length?" uncol":""}${b.checkIn<start?" clipL":""}${b.id===S.calHi?" hi":""}" data-bid="${b.id}" style="--s:${s};--l:${l}" data-act="open" data-id="${b.id}" title="${esc(b.guestName)} · ${esc(fd(b.checkIn))}–${esc(fd(b.checkOut))} · ${esc(chanLabel(b.channel))}${f.balance>0?" · "+money(f.balance)+" due":""}">${f.balance>0?'<i class="dot" aria-label="balance due"></i>':""}<span>${esc(b.guestName||"Guest")}</span></button>`;
       }).join("");
       body+=`<div class="t-row"><div class="t-lab"><b>${esc(u.name)}</b><small>${esc(priceLine(u))}</small></div><div class="t-track">${cells}${bars}</div></div>`;
     }
@@ -897,7 +899,7 @@ function vCalendar(){
     <button class="btn" data-act="cal-jpg">Download JPG</button>
   </div>
   ${S.calChk?calCheckPanel(calCheckRun()):""}
-  <div class="legend"><span><i style="background:var(--info-soft);border-color:var(--info)"></i>Confirmed</span><span><i style="background:var(--ok-soft);border-color:var(--ok)"></i>In house</span><span><i style="background:var(--line-2);border-color:var(--muted)"></i>Checked out</span><span><i style="background:var(--bad);border-color:var(--bad);border-radius:50%;width:8px;height:8px"></i>Balance due</span><span>Each column is one night. Tap an empty cell to book it.</span></div>
+  <div class="legend"><span><i style="background:var(--info-soft);border-color:var(--info)"></i>Confirmed</span><span><i style="background:var(--ok-soft);border-color:var(--ok)"></i>In house</span><span><i style="background:var(--yel-soft);border-color:var(--yel)"></i>Not collected</span><span><i style="background:var(--line-2);border-color:var(--muted)"></i>Checked out</span><span><i style="background:var(--bad);border-color:var(--bad);border-radius:50%;width:8px;height:8px"></i>Balance due</span><span>Each column is one night. Tap an empty cell to book it.</span></div>
   <div class="tape-wrap"><div class="tape" style="--days:${D};--dw:${dw}px">${head}${body}</div></div>
   ${calStats(start,D)}`;
 }
