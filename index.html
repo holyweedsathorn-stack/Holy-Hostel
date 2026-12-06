@@ -703,18 +703,25 @@ function render(){
 /* ---------- TODAY ---------- */
 /* ---------- Today / week / month switch ---------- */
 function periodRange(mode,a){
+  // Custom: any single day or from–to range staff pick (kept in S.tFrom / S.tTo, at most a year).
+  if(mode==="custom"){ const f=validDate(S.tFrom)?S.tFrom:S.today, t=validDate(S.tTo)&&S.tTo>=f?S.tTo:f; return {from:f,to:t}; }
   if(mode==="week"){ const back=(dow(a)+6)%7, f=addDays(a,-back); return {from:f,to:addDays(f,6)}; }
   if(mode==="month"){ const f=a.slice(0,7)+"-01"; return {from:f,to:addDays(ymAdd(a.slice(0,7),1)+"-01",-1)}; }
   return {from:a,to:a};
 }
 function periodTitle(mode,r){
+  if(mode==="custom"&&r.from!==r.to) return `${fd(r.from)} – ${fd(r.to)}`;
   if(mode==="month") return monthName(r.from.slice(0,7));
   if(mode==="week") return `Week ${fd(r.from)} – ${fd(r.to)}`;
   return fd(r.from,{weekday:"long"});
 }
 function periodSwitch(){
   const m=S.tMode||"day", a=S.tAnchor||S.today, cur=periodRange(m,S.today).from===periodRange(m,a).from;
-  return `<div class="seg" role="radiogroup" aria-label="Period">${[["day","Today"],["week","This week"],["month","This month"]].map(([k,l])=>`<label><input type="radio" name="t-mode" value="${k}" ${m===k?"checked":""}><span>${l}</span></label>`).join("")}</div>
+  const seg=`<div class="seg" role="radiogroup" aria-label="Period">${[["day","Today"],["week","This week"],["month","This month"],["custom","Custom"]].map(([k,l])=>`<label><input type="radio" name="t-mode" value="${k}" ${m===k?"checked":""}><span>${l}</span></label>`).join("")}</div>`;
+  const dl=`<button class="btn small" data-act="t-jpg" data-noimg>Download JPG</button><button class="btn small" data-act="t-savepdf" data-noimg ${S.dl?"":"hidden"} title="The whole report for this period, and Balances due, as one document">Save PDF</button>`;
+  if(m==="custom"){ const r=periodRange("custom");
+    return `${seg}<span class="t-custom" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span class="muted" style="font-size:.85rem">From</span><span style="width:150px">${dateField("t-from",r.from,'aria-label="From date"')}</span><span class="muted" style="font-size:.85rem">to</span><span style="width:150px">${dateField("t-to",r.to,'aria-label="To date"')}</span>${dl}</span>`; }
+  return `${seg}
     <span class="nowrap" style="position:relative"><button class="btn small" data-act="t-move" data-k="-1" aria-label="Previous">←</button><button class="btn small" data-act="t-move" data-k="1" aria-label="Next">→</button><button class="btn small" data-act="t-cal" aria-label="Pick a ${m==="month"?"month":"date"}" title="Pick a ${m==="month"?"month":"date"}" aria-expanded="${S.tPick?"true":"false"}">${CAL_SVG}</button><input type="date" id="t-date" value="${esc(a)}" tabindex="-1" aria-hidden="true" style="position:absolute;right:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0">${S.tPick?monthPicker(a):""}${cur?"":`<button class="btn small ghost" data-act="t-now">Back to ${m==="day"?"today":m==="week"?"this week":"this month"}</button>`}<button class="btn small" data-act="t-jpg" data-noimg>Download JPG</button><button class="btn small" data-act="t-savepdf" data-noimg ${S.dl?"":"hidden"} title="The whole report for this period, and Balances due, as one document">Save PDF</button></span>`;
 }
 function monthPicker(a){
@@ -738,7 +745,7 @@ function vPeriod(m,r){
   const pend=L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(pendingOf), pendT=pend.reduce((t,p)=>t+(+p.amount||0),0);
   const days=[]; for(let d=from; d<=to; d=addDays(d,1)) days.push(d);
   const KEYS=DESK.concat(pb.ota?["ota"]:[]).concat(pb.other?["other"]:[]);
-  const word=m==="day"?"this day":m==="week"?"this week":"this month";
+  const multi=from!==to, word=m==="custom"?(multi?"these dates":"this day"):m==="day"?"this day":m==="week"?"this week":"this month";
   const tm=t=>t?new Date(t).toLocaleTimeString("en-GB",{timeZone:"Asia/Bangkok",hour:"2-digit",minute:"2-digit"}):"";
   const bkk=t=>t?new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Bangkok"}).format(new Date(t)):"";
   const dayRow=d=>{ const all=ent.filter(e=>e.p.date===d).sort((a,b)=>String(a.p.collectedAt||a.p.at||"").localeCompare(String(b.p.collectedAt||b.p.at||""))), x=payBreak(all.map(e=>e.p)), t=x.desk+x.ota+x.other;
@@ -761,8 +768,8 @@ function vPeriod(m,r){
   </section>
   <section class="panel"><div class="panel-h"><h3>Collected ${word}</h3><span class="muted">Total <b class="num">${money(total)}</b></span></div>
     <div class="paygrid">${KEYS.map(k=>`<div class="paycell pm-${k}"><span class="label">${payLabel(k)}</span><span class="v">${money(pb[k])}</span><span class="s">${pb.n[k]} payment${pb.n[k]===1?"":"s"}</span></div>`).join("")}</div>
-    ${payAccordion(ent,"per:"+m,m!=="day",KEYS)}</section>
-  ${m!=="day"?`<section class="panel"><div class="panel-h"><h3>Day by day</h3><span class="muted">Income on the day it was collected · tap a date to see each guest</span>${ent.length?`<button class="btn small" data-act="day-all" data-days="${days.filter(d=>ent.some(e=>e.p.date===d)).join(",")}">${days.some(d=>S.dayOpen.has(d))?"Collapse all":"Expand all"}</button>`:""}</div><div class="tbl-wrap"><table>
+    ${payAccordion(ent,"per:"+m,multi,KEYS)}</section>
+  ${multi?`<section class="panel"><div class="panel-h"><h3>Day by day</h3><span class="muted">Income on the day it was collected · tap a date to see each guest</span>${ent.length?`<button class="btn small" data-act="day-all" data-days="${days.filter(d=>ent.some(e=>e.p.date===d)).join(",")}">${days.some(d=>S.dayOpen.has(d))?"Collapse all":"Expand all"}</button>`:""}</div><div class="tbl-wrap"><table>
     <thead><tr><th>Date</th>${KEYS.map(k=>`<th class="r"><span class="pm-dot pm-${k}"></span>${payLabel(k)}</th>`).join("")}<th class="r">Total collected</th></tr></thead>
     <tbody>${days.map(dayRow).join("")}</tbody>
     <tfoot><tr><td>Total</td>${KEYS.map(k=>`<td class="r num">${money(pb[k])}</td>`).join("")}<td class="r num">${money(total)}</td></tr></tfoot></table></div></section>`:""}
@@ -968,8 +975,8 @@ function periodReportHtml(m,r){
   const {from,to}=r, end=addDays(to,1), PB=propBookings(), R=computeReport(PB,from,to), L=PB.filter(b=>LIVE(b.status));
   const pend=L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(pendingOf), pendT=pend.reduce((t,p)=>t+(+p.amount||0),0);
   const pb=R.pay, collected=pb.desk+pb.ota+pb.other, net=R.roomRev+R.extras-R.discounts-R.comm;
-  const kind=m==="month"?"Monthly report":m==="week"?"Weekly report":"Daily report";
-  const title=m==="month"?monthName(from.slice(0,7)):m==="week"?`${fd(from,{day:"numeric",month:"short"})} – ${fd(to,{day:"numeric",month:"short",year:"numeric"})}`:fd(from,{weekday:"long",day:"numeric",month:"long",year:"numeric"});
+  const kind=m==="month"?"Monthly report":m==="week"?"Weekly report":from!==to?"Report":"Daily report";
+  const title=m==="custom"&&from!==to?`${fd(from)} – ${fd(to)}`:m==="month"?monthName(from.slice(0,7)):m==="week"?`${fd(from,{day:"numeric",month:"short"})} – ${fd(to,{day:"numeric",month:"short",year:"numeric"})}`:fd(from,{weekday:"long",day:"numeric",month:"long",year:"numeric"});
   const C={ink:"#14201C",muted:"#5C6A65",line:"#DAE1DE",soft:"#F2F5F4",brand:"#1F5E4B",bad:"#B42318"};
   const th=`style="text-align:left;padding:7px 10px;border-bottom:2px solid ${C.line};font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:${C.muted};font-weight:600"`;
   const thr=th.replace("text-align:left","text-align:right"), td=`style="padding:7px 10px;border-bottom:1px solid ${C.line}"`, tdr=`style="padding:7px 10px;border-bottom:1px solid ${C.line};text-align:right;font-variant-numeric:tabular-nums"`;
@@ -981,7 +988,7 @@ function periodReportHtml(m,r){
   const payKeys=DESK.concat(["ota","other"]).filter(k=>k!=="other"||pb.other);
   const days=[]; for(let d=from; d<=to; d=addDays(d,1)) days.push(d);
   const colByDay=d=>R.plist.filter(p=>p.date===d).reduce((t,p)=>t+(+p.amount||0),0);
-  const daily=m==="day"?"":sec("Day by day",tbl(`<thead><tr><th ${th}>Date</th><th ${thr}>Arrivals</th><th ${thr}>Departures</th><th ${thr}>Occupied</th><th ${thr}>Room revenue</th><th ${thr}>Collected</th></tr></thead>`,
+  const daily=from===to?"":sec("Day by day",tbl(`<thead><tr><th ${th}>Date</th><th ${thr}>Arrivals</th><th ${thr}>Departures</th><th ${thr}>Occupied</th><th ${thr}>Room revenue</th><th ${thr}>Collected</th></tr></thead>`,
     days.map((d,i)=>`<tr${dow(d)===0||dow(d)===6?` style="background:${C.soft}"`:""}><td ${td}>${esc(fdw(d))}</td><td ${tdr}>${L.filter(b=>b.checkIn===d).length||"–"}</td><td ${tdr}>${L.filter(b=>b.checkOut===d).length||"–"}</td><td ${tdr}>${R.daily[i]} / ${R.units} <span style="color:${C.muted}">(${pct(R.daily[i],R.units)}%)</span></td><td ${tdr}>${money(R.dailyRev[i])}</td><td ${tdr}>${money(colByDay(d))}</td></tr>`).join(""),
     `<tfoot><tr><td ${tf}>Total</td><td ${tfr}>${R.arrivals}</td><td ${tfr}>${L.filter(b=>b.checkOut>=from&&b.checkOut<end).length}</td><td ${tfr}>${R.sold} / ${R.avail} (${pct(R.sold,R.avail)}%)</td><td ${tfr}>${money(R.dailyRev.reduce((a,b)=>a+b,0))}</td><td ${tfr}>${money(collected)}</td></tr></tfoot>`));
   return `<div style="width:1200px;box-sizing:border-box;padding:36px 40px;background:${C.soft};color:${C.ink};font-family:${getComputedStyle(document.body).fontFamily};font-size:14px;line-height:1.45">
@@ -3055,7 +3062,7 @@ document.addEventListener("click",async e=>{
     case "cal-check": S.calChk=calCheckRun(); render(); break;
     case "cal-check-close": S.calChk=null; render(); break;
     case "cal-jpg": downloadJpg(`calendar-${S.calStart}-${S.calDays}days.jpg`); break;
-    case "t-jpg": { const m=S.tMode||"day", r=periodRange(m,S.tAnchor||S.today); downloadPeriodReport(m,r,m==="day"?`report-day-${r.from}.jpg`:m==="week"?`report-week-${r.from}.jpg`:`report-month-${r.from.slice(0,7)}.jpg`); break; }
+    case "t-jpg": { const m=S.tMode||"day", r=periodRange(m,S.tAnchor||S.today); downloadPeriodReport(m,r,m==="custom"?(r.from===r.to?`report-day-${r.from}.jpg`:`report-${r.from}_to_${r.to}.jpg`):m==="day"?`report-day-${r.from}.jpg`:m==="week"?`report-week-${r.from}.jpg`:`report-month-${r.from.slice(0,7)}.jpg`); break; }
     case "cal-day": { const d=el.dataset.d; S.calOpen=S.calOpen||new Set(); S.calOpen.has(d)?S.calOpen.delete(d):S.calOpen.add(d); render(); break; }
     case "day-toggle": { const d=el.dataset.d; S.dayOpen.has(d)?S.dayOpen.delete(d):S.dayOpen.add(d); render(); break; }
     case "day-all": { const ds=(el.dataset.days||"").split(",").filter(Boolean); const any=ds.some(d=>S.dayOpen.has(d)); ds.forEach(d=>any?S.dayOpen.delete(d):S.dayOpen.add(d)); render(); break; }
@@ -3132,7 +3139,10 @@ document.addEventListener("change",e=>{
   if(t.id==="hg-file"){ hgFile(t.files&&t.files[0]); t.value=""; return; }
   if(t.classList&&t.classList.contains("hg-map")){ const m=hgRoomMap(); if(t.value) m[t.dataset.room]=t.value; else delete m[t.dataset.room]; try{ localStorage.setItem("hh-roommap",JSON.stringify(m)); }catch(_){} if(HG.parsed){ S.accOpen.add("hgmap"); HG.plan=hgPlan(HG.parsed); hgRender(); } return; }
   if(t.id==="hg-cancel"){ HG.cancelMissing=t.checked; hgRender(); return; }
-  if(t.name==="t-mode"){ S.tMode=t.value; S.tAnchor=S.today; S.tPick=false; render(); return; }
+  if(t.name==="t-mode"){ S.tMode=t.value; S.tAnchor=S.today; S.tPick=false; if(t.value==="custom"&&!validDate(S.tFrom)){ S.tFrom=addDays(S.today,-6); S.tTo=S.today; } render(); return; }
+  // Custom period: keep From before To, and the range within a year so the day-by-day table stays usable.
+  if((t.id==="t-from"||t.id==="t-to")&&validDate(t.value)){ if(t.id==="t-from"){ S.tFrom=t.value; if(!validDate(S.tTo)||S.tTo<t.value) S.tTo=t.value; } else { S.tTo=t.value; if(!validDate(S.tFrom)||S.tFrom>t.value) S.tFrom=t.value; }
+    if(nightsBetween(S.tFrom,S.tTo)>366){ if(t.id==="t-from") S.tTo=addDays(S.tFrom,366); else S.tFrom=addDays(S.tTo,-366); toast("Showing at most one year."); } render(); return; }
   if(t.id==="t-date"&&validDate(t.value)){ S.tAnchor=t.value; render(); return; }
   if(t.name==="chan-basis"){ S.chanBasis=t.value; try{localStorage.setItem("hh-chanbasis",t.value);}catch(_){} render(); return; }
   if(t.name==="rep-scope"){ S.repScope=t.value; try{localStorage.setItem("hh-repscope",t.value);}catch(_){} render(); return; }
