@@ -232,6 +232,15 @@ tr.pend td{background:color-mix(in srgb,var(--warn-soft) 45%,transparent)}
 .acc[open] .chev{transform:rotate(90deg)}
 .acc[open] summary{background:var(--surface-2)}
 .acc table td,.acc table th{padding-block:6px}
+.kpi.kx{border:0;border-radius:0;text-align:left;font:inherit;color:inherit;cursor:pointer;width:100%}
+.kpi.kx:hover{background:var(--surface-2)}
+.kpi.kx[aria-expanded="true"]{background:var(--surface-2);box-shadow:inset 0 -3px 0 var(--accent)}
+.kx-hint{font-size:.75rem;color:var(--accent);display:flex;align-items:center;gap:4px;margin-top:2px}
+.kx-hint .chev{display:inline-block;transition:transform .15s}
+.kx[aria-expanded="true"] .kx-hint .chev{transform:rotate(90deg)}
+.ob-booking{--pm:#2F6BD8} .ob-airbnb{--pm:#E0565B} .ob-other{--pm:var(--muted)}
+.ota-bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line-2);margin:0 16px 12px;gap:2px}
+.ota-bar span{background:var(--pm)}
 .disc-tab{border-top:1px solid var(--line-2)}
 .disc-tab summary{display:flex;align-items:center;gap:10px;padding:10px 16px;cursor:pointer;list-style:none}
 .disc-tab summary::-webkit-details-marker{display:none}
@@ -556,7 +565,7 @@ const S = {
   prop:(()=>{try{return localStorage.getItem("hh-prop")||"sathorn";}catch(e){return "sathorn";}})(),
   view:"today", today:todayBkk(), calStart:null, calDays:14, calQ:"", calHi:null, calChk:null,
   q:"", fstatus:"upcoming", rep:null, repData:null, repLoading:false,
-  open:null, names:{}, accOpen:new Set(), dayOpen:new Set(), payouts:{}, expenses:{}, expMonth:null, repTab:"report", actQ:"", actType:"",
+  open:null, names:{}, accOpen:new Set(), dayOpen:new Set(), kxOpen:new Set(), payouts:{}, expenses:{}, expMonth:null, repTab:"report", actQ:"", actType:"",
   repScope:(()=>{try{return localStorage.getItem("hh-repscope")||"prop";}catch(e){return "prop";}})(),
   chanBasis:(()=>{try{return localStorage.getItem("hh-chanbasis")||"received";}catch(e){return "received";}})()
 };
@@ -767,9 +776,11 @@ function vPeriod(m,r){
   <section class="kpis" aria-label="Income collected">
     <div class="kpi"><span class="label">Income collected</span><span class="v">${money(total)}</span><span class="s">${ent.length} payment${ent.length===1?"":"s"} · counted on the day collected</span></div>
     <div class="kpi"><span class="label">At the desk</span><span class="v">${money(pb.desk)}</span><span class="s">cash + card + PromptPay</span></div>
-    <div class="kpi"><span class="label">OTA Collected</span><span class="v">${money(pb.ota)}</span><span class="s">${pb.n.ota} payout${pb.n.ota===1?"":"s"} confirmed</span></div>
-    <div class="kpi"><span class="label">Awaiting collection</span><span class="v ${pendT>0?"due":""}">${money(pendT)}</span><span class="s">${pend.length} not yet collected · stays ${word}</span></div>
+    ${kxCard("ota",`<span class="label">OTA Collected</span><span class="v">${money(pb.ota)}</span><span class="s">${pb.n.ota} payout${pb.n.ota===1?"":"s"} confirmed</span>`,"See Booking.com / Airbnb / other")}
+    ${kxCard("pend",`<span class="label">Awaiting collection</span><span class="v ${pendT>0?"due":""}">${money(pendT)}</span><span class="s">${pend.length} not yet collected · stays ${word}</span>`,"See who")}
   </section>
+  ${S.kxOpen.has("ota")?otaDetail(ent.filter(e=>payKey(e.p)==="ota"),"per:"+m,word,multi):""}
+  ${S.kxOpen.has("pend")?pendDetail(L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(b=>pendingOf(b).map(p=>({p,b}))),`stays ${word}`):""}
   <section class="panel"><div class="panel-h"><h3>Collected ${word}</h3><span class="muted">Total <b class="num">${money(total)}</b></span></div>
     <div class="paygrid">${KEYS.map(k=>`<div class="paycell pm-${k}"><span class="label">${payLabel(k)}</span><span class="v">${money(pb[k])}</span><span class="s">${pb.n[k]} payment${pb.n[k]===1?"":"s"}</span></div>`).join("")}</div>
     ${payAccordion(ent,"per:"+m,multi,KEYS)}</section>
@@ -831,13 +842,52 @@ function payAccordion(entries,scope,showDate,keys){
       <tfoot><tr><td colspan="${showDate?6:5}">${payLabel(k)} total</td><td class="r num">${money(tot)}</td></tr></tfoot></table></div>`:`<div class="empty">No ${payLabel(k).toLowerCase()} payments.</div>`}
     </details>`;}).join("")}</div>`;
 }
+function kxCard(k,inner,hint){
+  // a KPI card that opens a detail panel underneath
+  const open=S.kxOpen.has(k);
+  return `<button type="button" class="kpi kx" data-act="kx" data-k="${k}" aria-expanded="${open?"true":"false"}">${inner}<span class="kx-hint"><span class="chev" aria-hidden="true">›</span>${open?"Hide details":esc(hint)}</span></button>`;
+}
+const OTA_GROUPS=[["booking","Booking.com"],["airbnb","Airbnb"],["other","Other OTA"]];
+const otaGroup=b=>b.channel==="booking"||b.channel==="airbnb"?b.channel:"other";
+function otaDetail(ent,scope,word,showDate){
+  // ent: [{p,b}] OTA-collected income, split by the booking's channel
+  resolveNames(ent.map(e=>e.p.collectedBy||e.p.by));
+  const tot=ent.reduce((s,e)=>s+(+e.p.amount||0),0);
+  const gs=OTA_GROUPS.map(([k,l])=>{ const rows=ent.filter(e=>otaGroup(e.b)===k).sort((a,b)=>String(a.p.date).localeCompare(String(b.p.date))); return {k,l,rows,sum:rows.reduce((s,e)=>s+(+e.p.amount||0),0)}; });
+  return `<section class="panel kx-panel" id="kx-ota"><div class="panel-h"><h3>OTA Collected by channel</h3><span class="muted">${ent.length} payout${ent.length===1?"":"s"} · <b class="num">${money(tot)}</b> · ${esc(word)}</span></div>
+    ${tot?`<div class="ota-bar" role="img" aria-label="${esc(gs.map(g=>`${g.l} ${pct(g.sum,tot)}%`).join(", "))}">${gs.filter(g=>g.sum).map(g=>`<span class="ob-${g.k}" style="flex:${g.sum}" title="${esc(g.l)} ${pct(g.sum,tot)}%"></span>`).join("")}</div>`:""}
+    <div class="acc-list">${gs.map(g=>{ const id=scope+":otach:"+g.k;
+      return `<details class="acc ob-${g.k}" data-acc="${id}" ${S.accOpen.has(id)?"open":""}>
+      <summary><span class="pm-dot ob-${g.k}"></span><b>${esc(g.l)}</b><span class="muted">${g.rows.length} payout${g.rows.length===1?"":"s"} · ${pct(g.sum,tot)}%</span><span class="num acc-amt">${money(g.sum)}</span><span class="chev" aria-hidden="true">›</span></summary>
+      ${g.rows.length?`<div class="tbl-wrap"><table><thead><tr>${showDate?"<th>Date</th>":""}<th>Guest</th><th>Room / bed</th>${g.k==="other"?"<th>Channel</th>":""}<th>OTA ref</th><th>Stay</th><th class="r">Amount</th></tr></thead>
+      <tbody>${g.rows.map(({p,b})=>`<tr class="click" data-act="open" data-id="${b.id}">${showDate?`<td>${esc(fdw(p.date))}</td>`:""}<td><b>${esc(b.guestName||"Guest")}</b></td><td>${esc(unitLabel(unitById(b.unitId)))}</td>${g.k==="other"?`<td>${esc(chanLabel(b.channel))}</td>`:""}<td class="mono">${esc(b.otaRef||"—")}</td><td>${esc(dmy(b.checkIn))} → ${esc(dmy(b.checkOut))}</td><td class="r num">${money(p.amount)}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td colspan="${(showDate?5:4)+(g.k==="other"?1:0)}">${esc(g.l)} total</td><td class="r num">${money(g.sum)}</td></tr></tfoot></table></div>`:`<div class="empty">No ${esc(g.l)} payouts.</div>`}
+    </details>`;}).join("")}</div></section>`;
+}
+function pendDetail(ent,word){
+  // ent: [{p,b}] payments not yet collected
+  ent=ent.slice().sort((a,b)=>String(a.p.expDate||a.p.date||a.b.checkIn).localeCompare(String(b.p.expDate||b.p.date||b.b.checkIn)));
+  const tot=ent.reduce((s,e)=>s+(+e.p.amount||0),0);
+  const by=BK_CHANNELS.map(([k,l])=>{ const s=ent.filter(e=>bkChannelGroup(e.b)===k).reduce((t,e)=>t+(+e.p.amount||0),0); return s?`${esc(l)} ${money(s)}`:""; }).filter(Boolean).join(" · ");
+  const today=S.today;
+  return `<section class="panel kx-panel" id="kx-pend"><div class="panel-h"><h3>Awaiting collection</h3><span class="muted">${ent.length} payment${ent.length===1?"":"s"} · <b class="num">${money(tot)}</b> · ${esc(word)}${by?` — ${by}`:""}</span><button class="btn small" data-act="goto-pending">Open in Bookings</button></div>
+    ${ent.length?`<div class="tbl-wrap"><table><thead><tr><th>Guest</th><th>Room / bed</th><th>Channel</th><th>Stay</th><th>Expected</th><th>Method</th><th class="r">Amount</th></tr></thead>
+    <tbody>${ent.map(({p,b})=>{ const exp=p.expDate||p.date||b.checkIn, k=payKey(p);
+      return `<tr class="click" data-act="open" data-id="${b.id}"><td><b>${esc(b.guestName||"Guest")}</b>${p.note?` <small class="muted">· ${esc(p.note)}</small>`:""}</td><td>${esc(unitLabel(unitById(b.unitId)))}</td><td><span class="chan">${esc(chanLabel(b.channel))}</span></td><td>${esc(dmy(b.checkIn))} → ${esc(dmy(b.checkOut))}</td><td${exp<today?` style="color:var(--bad)" title="Expected date has passed"`:""}>${esc(dmy(exp))}</td><td><span class="pm-dot pm-${k}"></span>${esc(payLabel(k))}</td><td class="r num">${money(p.amount)}</td></tr>`; }).join("")}</tbody>
+    <tfoot><tr><td colspan="6">Total awaiting collection</td><td class="r num">${money(tot)}</td></tr></tfoot></table></div>`:`<div class="empty">Nothing waiting to be collected.</div>`}</section>`;
+}
 function collectedToday(){
   const T=S.today, list=[];
   for(const b of propBookings()) for(const p of b.payments||[]) if(p.date===T) list.push(p);
   const pb=payBreak(list);
-  return `<section class="panel"><div class="panel-h"><h3>Collected today</h3><span class="muted">Desk total <b class="num">${money(pb.desk)}</b>${pb.ota?` · OTA prepaid ${money(pb.ota)}`:""}${(()=>{const pend=propBookings().filter(b=>LIVE(b.status)).flatMap(pendingOf);const t=pend.reduce((s,p)=>s+(+p.amount||0),0);return t?` · <button class="btn small" data-act="goto-pending">${pend.length} awaiting collection · ${money(t)}</button>`:"";})()}</span></div>
+  const pendE=propBookings().filter(b=>LIVE(b.status)).flatMap(b=>pendingOf(b).map(p=>({p,b}))), pendT=pendE.reduce((s,e)=>s+(+e.p.amount||0),0);
+  const tg=(k,label)=>`<button class="btn small" data-act="kx" data-k="${k}" aria-expanded="${S.kxOpen.has(k)?"true":"false"}">${label} <span aria-hidden="true">${S.kxOpen.has(k)?"▴":"▾"}</span></button>`;
+  const otaE=[]; for(const b of propBookings()) for(const p of b.payments||[]) if(p.date===T&&isIncome(p)&&payKey(p)==="ota") otaE.push({p,b});
+  return `<section class="panel"><div class="panel-h"><h3>Collected today</h3><span class="muted">Desk total <b class="num">${money(pb.desk)}</b>${pb.ota?` · ${tg("ota",`OTA prepaid ${money(pb.ota)}`)}`:""}${pendT?` · ${tg("pend",`${pendE.length} awaiting collection · ${money(pendT)}`)}`:""}</span></div>
     <div class="paygrid">${DESK.map(k=>`<div class="paycell pm-${k}"><span class="label">${payLabel(k)}</span><span class="v">${money(pb[k])}</span><span class="s">${pb.n[k]} payment${pb.n[k]===1?"":"s"}</span></div>`).join("")}</div>
-    ${(()=>{const ent=[];for(const b of propBookings()) for(const p of b.payments||[]) if(p.date===T&&p.status!=="pending"&&(isIncome(p)||p.voided)) ent.push({p,b}); resolveNames(ent.map(e=>e.p.collectedBy||e.p.by)); return payAccordion(ent,"today",false);})()}</section>`;
+    ${(()=>{const ent=[];for(const b of propBookings()) for(const p of b.payments||[]) if(p.date===T&&p.status!=="pending"&&(isIncome(p)||p.voided)) ent.push({p,b}); resolveNames(ent.map(e=>e.p.collectedBy||e.p.by)); return payAccordion(ent,"today",false);})()}</section>
+  ${pb.ota&&S.kxOpen.has("ota")?otaDetail(otaE,"today","today",false):""}
+  ${pendT&&S.kxOpen.has("pend")?pendDetail(pendE,"all open stays"):""}`;
 }
 function rowHtml(b,kind){
   const u=unitById(b.unitId), f=folio(b);
@@ -3103,6 +3153,7 @@ document.addEventListener("click",async e=>{
     case "cal-jpg": downloadJpg(`calendar-${S.calStart}-${S.calDays}days.jpg`); break;
     case "t-jpg": { const m=S.tMode||"day", r=periodRange(m,S.tAnchor||S.today); downloadPeriodReport(m,r,m==="custom"?(r.from===r.to?`report-day-${r.from}.jpg`:`report-${r.from}_to_${r.to}.jpg`):m==="day"?`report-day-${r.from}.jpg`:m==="week"?`report-week-${r.from}.jpg`:`report-month-${r.from.slice(0,7)}.jpg`); break; }
     case "cal-day": { const d=el.dataset.d; S.calOpen=S.calOpen||new Set(); S.calOpen.has(d)?S.calOpen.delete(d):S.calOpen.add(d); render(); break; }
+    case "kx": { const k=el.dataset.k; S.kxOpen.has(k)?S.kxOpen.delete(k):S.kxOpen.add(k); render(); break; }
     case "day-toggle": { const d=el.dataset.d; S.dayOpen.has(d)?S.dayOpen.delete(d):S.dayOpen.add(d); render(); break; }
     case "day-all": { const ds=(el.dataset.days||"").split(",").filter(Boolean); const any=ds.some(d=>S.dayOpen.has(d)); ds.forEach(d=>any?S.dayOpen.delete(d):S.dayOpen.add(d)); render(); break; }
     case "t-cal": { if((S.tMode||"day")==="month"){ S.tPick=!S.tPick; S.tPickYear=+(S.tAnchor||S.today).slice(0,4); render(); } else { const n=$("#t-date"); if(n){ try{ n.showPicker(); }catch(_){ n.style.pointerEvents="auto"; n.focus(); n.click(); n.style.pointerEvents=""; } } } break; }
