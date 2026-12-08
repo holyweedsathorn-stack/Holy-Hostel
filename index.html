@@ -1170,6 +1170,7 @@ function vBookings(){
   if(q) rows=rows.filter(b=>[b.guestName,b.phone,b.email,b.otaRef,b.ref,b.nationality,b.idNumber,unitLabel(unitById(b.unitId))].some(v=>String(v||"").toLowerCase().includes(q)));
   rows.sort((a,b)=>fs==="upcoming"||fs==="this_month"||pr?a.checkIn.localeCompare(b.checkIn):b.checkIn.localeCompare(a.checkIn));
   const shown=rows.slice(0,300);
+  S.bkMarkedIds=rows.filter(b=>b.marked).map(b=>b.id); // ticked bookings among those the filters show, for "Unmark all"
   return `
   <div class="bar-row">
     <h2 class="grow">Bookings</h2>
@@ -1187,6 +1188,7 @@ function vBookings(){
     <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:.85rem">Channel</b><span class="seg" role="group" aria-label="Channel">${BK_CHANNELS.map(([v,l])=>`<label><input type="checkbox" name="bk-chk" value="${v}" ${chs.includes(v)?"checked":""}><span>${l}</span></label>`).join("")}</span></span>
     <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:.85rem">Payment</b><span class="seg" role="group" aria-label="Payment method">${BK_PAYS.map(k=>`<label class="pm-${k}"><input type="checkbox" name="bk-pay" value="${k}" ${pays.includes(k)?"checked":""}><span>${payLabel(k)}</span></label>`).join("")}</span></span>
     <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:.85rem">Tick</b><span class="seg" role="group" aria-label="Ticked bookings">${[["marked","Marked ✓"],["unmarked","Unmarked"]].map(([v,l])=>`<label><input type="checkbox" name="bk-mk" value="${v}" ${(S.bkMk||[]).includes(v)?"checked":""}><span>${l}</span></label>`).join("")}</span></span>
+    ${S.canWrite&&S.bkMarkedIds.length?`<button class="btn small" data-act="bk-unmark-all" title="Remove the tick from every booking shown below">Unmark all (${S.bkMarkedIds.length})</button>`:""}
     ${chs.length||pays.length||(S.bkMk||[]).length?`<button class="btn small ghost" data-act="bk-clear">Clear filters</button>`:""}
   </div>
   <section class="panel"><div class="tbl-wrap bk-table"><table>
@@ -3168,6 +3170,11 @@ document.addEventListener("click",async e=>{
     case "collect": e.stopPropagation(); collectPayment(id,el.dataset.pid); break;
     case "dup": e.stopPropagation(); duplicateBooking(id); break;
     case "bk-clear": S.bkChs=[]; S.bkPays=[]; S.bkMk=[]; render(); break;
+    case "bk-unmark-all": { if(!S.canWrite) break; const ids=(S.bkMarkedIds||[]).slice(); if(!ids.length) break;
+      if(!await ask(`<p style="margin:0">Remove the tick from <b>${ids.length} booking${ids.length===1?"":"s"}</b> shown with the current filters?</p><p class="muted" style="margin:.5em 0 0">Bookings hidden by the filters keep their tick.</p>`,"Unmark all")) break;
+      for(const i of ids){ const b=S.bookings.find(x=>x.id===i); if(b) b.marked=false; } render();
+      await guard(()=>Promise.all(ids.map(i=>bRef(i).update({marked:false,markedBy:null,markedAt:null}))));
+      toast(`Unmarked ${ids.length} booking${ids.length===1?"":"s"}`); break; }
     case "bk-mark": { e.stopPropagation(); const b=S.bookings.find(x=>x.id===id); if(!b||!S.canWrite) break; const v=!b.marked; b.marked=v; render();
       await guard(()=>bRef(id).update({marked:v,markedBy:v?(S.uid||null):null,markedAt:v?nowIso():null})); break; }
     case "invoice": { const b=S.bookings.find(x=>x.id===S.open?.id); if(b) save(`invoice-${b.ref||b.id.slice(-6)}.html`,invoiceHtml(b)); break; }
