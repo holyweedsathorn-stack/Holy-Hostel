@@ -159,6 +159,8 @@ tfoot td{font-weight:600;border-top:1px solid var(--line)}
 .tb.st-checked_in{background:var(--ok-soft);color:var(--ink);border-color:var(--ok)}
 .tb.st-checked_out{background:var(--line-2);color:var(--muted);border-color:var(--muted)}
 /* Money still to collect on this stay: yellow, same lightness as the other blocks. */
+.bk-mark{width:18px;height:18px;margin:0 6px 0 0;cursor:pointer;accent-color:var(--accent);vertical-align:middle;flex:0 0 auto}
+th.mk-col,td.mk-col{width:34px;text-align:center;padding-left:8px;padding-right:4px}
 .tb.uncol{background:var(--yel-soft);color:var(--ink);border-color:var(--yel)}
 .tb.clipL{border-top-left-radius:0;border-bottom-left-radius:0}
 .tb.hi{outline:3px solid var(--warn);outline-offset:1px;z-index:3}
@@ -1068,13 +1070,15 @@ function calStats(from,D){
 /* ---------- BOOKINGS ---------- */
 function bkCollect(b){ return [...pendingOf(b).map(p=>`<span class="nowrap"><span class="pm-dot pm-${payKey(p)}"></span><span class="num">${money(p.amount)}</span> ${S.canWrite?`<button class="btn small primary" data-act="collect" data-id="${b.id}" data-pid="${p.id}">Collect</button>`:""}</span>`),
       ...(b.payments||[]).filter(p=>isIncome(p)&&!isCancel(b.status)).map(p=>`<span class="nowrap col-done" title="${esc(payLabel(payKey(p)))} · received ${esc(dmy(p.date))}"><span class="col-tick">✓</span><span class="num">${money(p.amount)}</span> <small class="muted">${esc(dmy(p.date).slice(0,5))}</small> ${S.canWrite?`<button class="btn small" data-act="uncollect" data-id="${b.id}" data-pid="${p.id}">Uncollect</button>`:""}</span>`)].join(" ")||'<span class="muted">—</span>'; }
+// Tick box on each booking: a shared mark any staff member can set (e.g. "checked against the OTA"). Saved on the booking.
+function bkMark(b){ return `<input type="checkbox" class="bk-mark" data-act="bk-mark" data-id="${b.id}" ${b.marked?"checked":""} ${S.canWrite?"":"disabled"} aria-label="Tick ${esc(b.guestName||"booking")}" title="${b.marked?"Ticked":"Tick this booking"}">`; }
 function bkDup(b){ return S.canWrite?`<button class="btn small" data-act="dup" data-id="${b.id}" title="New booking for the same guest">Duplicate</button>${isCancel(b.status)?` <button class="btn small danger" data-act="delete" data-id="${b.id}" title="Permanently delete this cancelled booking">Delete</button>`:""}`:""; }
 function bkPP(b){ return b.thumb?`<button class="pp-btn" data-act="pp-view" data-id="${esc(b.id)}" title="View passport / ID"><img src="${b.thumb}" alt="Passport of ${esc(b.guestName)}">${+b.imgCount>1?`<span>+${+b.imgCount-1}</span>`:""}</button>`:`<span class="pp-none" aria-hidden="true">ID</span>`; }
 function bkCard(b){ const f=folio(b);
   return `<article class="bk-card${isCancel(b.status)?" is-void":""}" data-act="open" data-id="${b.id}" tabindex="0" role="button" aria-label="Open booking ${esc(b.guestName)}">
     <div class="bk-pp">${bkPP(b)}</div>
     <div class="bk-main">
-      <div class="bk-top"><b class="bk-name">${esc(b.guestName)}</b><span class="pill st-${b.status}">${STATUS[b.status]||b.status}</span></div>
+      <div class="bk-top">${bkMark(b)}<b class="bk-name">${esc(b.guestName)}</b><span class="pill st-${b.status}">${STATUS[b.status]||b.status}</span></div>
       <div class="bk-sub">${esc(unitLabel(unitById(b.unitId)))}</div>
       <div class="bk-sub">${esc(fdw(b.checkIn))} → ${esc(fdw(b.checkOut))} · ${f.n}n · <span class="chan">${esc(chanLabel(b.channel))}</span> <span class="mono">${esc(b.ref||b.id.slice(-6).toUpperCase())}</span></div>
       <div class="bk-money"><span>Total <b class="num">${money(f.total)}</b></span><span class="${f.balance>0?"due":"muted"}">Balance <b class="num">${money(f.balance)}</b></span></div>
@@ -1111,6 +1115,8 @@ function vBookings(){
   const chs=S.bkChs||[], pays=S.bkPays||[];
   if(chs.length) rows=rows.filter(b=>chs.includes(bkChannelGroup(b)));
   if(pays.length) rows=rows.filter(b=>(b.payments||[]).some(p=>!p.voided&&pays.includes(payKey(p))));
+  const mks=S.bkMk||[];
+  if(mks.length===1) rows=rows.filter(b=>!!b.marked===(mks[0]==="marked"));
   if(q) rows=rows.filter(b=>[b.guestName,b.phone,b.email,b.otaRef,b.ref,b.nationality,b.idNumber,unitLabel(unitById(b.unitId))].some(v=>String(v||"").toLowerCase().includes(q)));
   rows.sort((a,b)=>fs==="upcoming"||fs==="this_month"||pr?a.checkIn.localeCompare(b.checkIn):b.checkIn.localeCompare(a.checkIn));
   const shown=rows.slice(0,300);
@@ -1130,12 +1136,13 @@ function vBookings(){
   <div class="bar-row" style="gap:8px 16px;flex-wrap:wrap;align-items:center">
     <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:.85rem">Channel</b><span class="seg" role="group" aria-label="Channel">${BK_CHANNELS.map(([v,l])=>`<label><input type="checkbox" name="bk-chk" value="${v}" ${chs.includes(v)?"checked":""}><span>${l}</span></label>`).join("")}</span></span>
     <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:.85rem">Payment</b><span class="seg" role="group" aria-label="Payment method">${BK_PAYS.map(k=>`<label class="pm-${k}"><input type="checkbox" name="bk-pay" value="${k}" ${pays.includes(k)?"checked":""}><span>${payLabel(k)}</span></label>`).join("")}</span></span>
-    ${chs.length||pays.length?`<button class="btn small ghost" data-act="bk-clear">Clear ticks</button>`:""}
+    <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:.85rem">Tick</b><span class="seg" role="group" aria-label="Ticked bookings">${[["marked","Marked ✓"],["unmarked","Unmarked"]].map(([v,l])=>`<label><input type="checkbox" name="bk-mk" value="${v}" ${(S.bkMk||[]).includes(v)?"checked":""}><span>${l}</span></label>`).join("")}</span></span>
+    ${chs.length||pays.length||(S.bkMk||[]).length?`<button class="btn small ghost" data-act="bk-clear">Clear filters</button>`:""}
   </div>
   <section class="panel"><div class="tbl-wrap bk-table"><table>
-    <thead><tr><th>Ref</th><th>Passport</th><th>Guest</th><th>Unit</th><th>Arrive</th><th>Depart</th><th class="r">Nights</th><th>Channel</th><th>Status</th><th class="r">Total</th><th class="r">Balance</th><th>To collect</th></tr></thead>
+    <thead><tr><th class="mk-col" title="Ticked">✓</th><th>Ref</th><th>Passport</th><th>Guest</th><th>Unit</th><th>Arrive</th><th>Depart</th><th class="r">Nights</th><th>Channel</th><th>Status</th><th class="r">Total</th><th class="r">Balance</th><th>To collect</th></tr></thead>
     <tbody>${shown.map(b=>{const f=folio(b);return `<tr class="click${isCancel(b.status)?" void-row":""}" data-act="open" data-id="${b.id}" tabindex="0">
-      <td class="mono">${esc(b.ref||b.id.slice(-6).toUpperCase())}</td><td class="pp-cell">${b.thumb?`<button class="pp-btn" data-act="pp-view" data-id="${esc(b.id)}" title="View passport / ID"><img src="${b.thumb}" alt="Passport of ${esc(b.guestName)}">${+b.imgCount>1?`<span>+${+b.imgCount-1}</span>`:""}</button>`:`<span class="muted">—</span>`}</td><td><b>${esc(b.guestName)}</b>${b.groupId?` <span class="chan">group</span>`:""}</td><td>${esc(unitLabel(unitById(b.unitId)))}</td>
+      <td class="mk-col">${bkMark(b)}</td><td class="mono">${esc(b.ref||b.id.slice(-6).toUpperCase())}</td><td class="pp-cell">${b.thumb?`<button class="pp-btn" data-act="pp-view" data-id="${esc(b.id)}" title="View passport / ID"><img src="${b.thumb}" alt="Passport of ${esc(b.guestName)}">${+b.imgCount>1?`<span>+${+b.imgCount-1}</span>`:""}</button>`:`<span class="muted">—</span>`}</td><td><b>${esc(b.guestName)}</b>${b.groupId?` <span class="chan">group</span>`:""}</td><td>${esc(unitLabel(unitById(b.unitId)))}</td>
       <td>${esc(fdw(b.checkIn))}</td><td>${esc(fdw(b.checkOut))}</td><td class="r num">${f.n}</td><td>${esc(chanLabel(b.channel))}</td>
       <td><span class="pill st-${b.status}">${STATUS[b.status]||b.status}</span></td><td class="r num">${money(f.total)}</td><td class="r num ${f.balance>0?"due":""}">${money(f.balance)}</td><td>${bkCollect(b)} ${bkDup(b)}</td></tr>`;}).join("")}</tbody>
   </table></div><div class="bk-cards">${shown.map(bkCard).join("")}</div>${shown.length?"":`<div class="empty">No bookings match. ${S.canWrite?"Use <b>+ New booking</b> to add one.":""}</div>`}
@@ -3109,7 +3116,9 @@ document.addEventListener("click",async e=>{
     case "goto-pending": S.view="bookings"; S.fstatus="pending"; render(); break;
     case "collect": e.stopPropagation(); collectPayment(id,el.dataset.pid); break;
     case "dup": e.stopPropagation(); duplicateBooking(id); break;
-    case "bk-clear": S.bkChs=[]; S.bkPays=[]; render(); break;
+    case "bk-clear": S.bkChs=[]; S.bkPays=[]; S.bkMk=[]; render(); break;
+    case "bk-mark": { e.stopPropagation(); const b=S.bookings.find(x=>x.id===id); if(!b||!S.canWrite) break; const v=!b.marked; b.marked=v; render();
+      await guard(()=>bRef(id).update({marked:v,markedBy:v?(S.uid||null):null,markedAt:v?nowIso():null})); break; }
     case "invoice": { const b=S.bookings.find(x=>x.id===S.open?.id); if(b) save(`invoice-${b.ref||b.id.slice(-6)}.html`,invoiceHtml(b)); break; }
     case "cal-move": S.calStart=addDays(S.calStart,+el.dataset.n); render(); break;
     case "cal-today": S.calStart=addDays(S.today,-1); render(); break;
@@ -3183,6 +3192,7 @@ document.addEventListener("change",e=>{
   // Bookings period and source filters. Picking a period shows every status for it unless a status is chosen.
   if(t.id==="bk-per"){ S.bkPer=t.value; if(t.value!=="any"&&(S.fstatus==="upcoming"||S.fstatus==="this_month")) S.fstatus="all";
     if(t.value==="custom"&&!validDate(S.bkFrom)){ S.bkFrom=S.today; S.bkTo=addDays(S.today,6); } render(); return; }
+  if(t.name==="bk-mk"){ S.bkMk=[...document.querySelectorAll('input[name="bk-mk"]:checked')].map(x=>x.value); render(); return; }
   if(t.name==="bk-chk"||t.name==="bk-pay"){ const all=[...document.querySelectorAll(`input[name="${t.name}"]:checked`)].map(x=>x.value); if(t.name==="bk-chk") S.bkChs=all; else S.bkPays=all; render(); return; }
   if(t.id==="bk-date"&&validDate(t.value)){ S.bkDate=t.value; render(); return; }
   if((t.id==="bk-from"||t.id==="bk-to")&&validDate(t.value)){ if(t.id==="bk-from"){ S.bkFrom=t.value; if(!validDate(S.bkTo)||S.bkTo<t.value) S.bkTo=t.value; } else { S.bkTo=t.value; if(!validDate(S.bkFrom)||S.bkFrom>t.value) S.bkFrom=t.value; }
