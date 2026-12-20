@@ -898,7 +898,9 @@ function rowHtml(b,kind){
   let action="";
   if(S.canWrite){
     if(kind==="arr"&&b.status==="confirmed") action=`<button class="btn small primary" data-act="checkin" data-id="${b.id}">Check in</button>`;
-    if(kind==="dep"||kind==="over") action=`<button class="btn small primary" data-act="checkout" data-id="${b.id}">Check out</button>`;
+    const undo=b.status==="checked_in"?`<button class="btn small" data-act="uncheckin" data-id="${b.id}" title="Back to not checked in, e.g. if this was marked In house by mistake">Undo check-in</button>`:"";
+    if(kind==="dep"||kind==="over") action=`${undo}<button class="btn small primary" data-act="checkout" data-id="${b.id}">Check out</button>`;
+    if(kind==="ih"||kind==="arr"&&b.status==="checked_in") action=undo;
     if(kind==="late") action=`<button class="btn small" data-act="checkin" data-id="${b.id}">Check in</button><button class="btn small danger" data-act="noshow" data-id="${b.id}">No-show</button>`;
   }
   const note = kind==="ob"?`<span class="pill st-no_show">Overbooked · ${esc(chanLabel(b.channel))}</span>`: kind==="late"?`<span class="pill st-no_show">Was due ${esc(fd(b.checkIn))}</span>`: kind==="over"?`<span class="pill st-no_show">Was due out ${esc(fd(b.checkOut))}</span>`:`<span class="pill st-${b.status}">${STATUS[b.status]}</span>`;
