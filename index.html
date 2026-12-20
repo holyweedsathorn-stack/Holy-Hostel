@@ -1639,6 +1639,7 @@ function renderDialogParts(){
     st==="confirmed"?`<button class="btn small primary" data-act="checkin" data-id="${b.id}">Check in</button>`:"",
     st==="checked_in"?`<button class="btn small primary" data-act="checkout" data-id="${b.id}">Check out</button>`:"",
     st==="confirmed"?`<button class="btn small" data-act="noshow" data-id="${b.id}">No-show</button>`:"",
+    st==="checked_in"?`<button class="btn small" data-act="uncheckin" data-id="${b.id}" title="Back to not checked in, e.g. if this was marked In house by mistake">Undo check-in</button>`:"",
     (st==="no_show"||st==="checked_out")?`<button class="btn small" data-act="reopen" data-id="${b.id}">Reopen</button>`:"",
     !isCancel(st)?`<button class="btn small danger" data-act="void" data-id="${b.id}">Cancel booking</button>`:`<button class="btn small danger" data-act="delete" data-id="${b.id}">Delete</button>`,
 ""
@@ -1887,6 +1888,12 @@ async function doStatus(id,kind){
   }
   if(kind==="noshow"){ if(!await ask(`<p>Mark <b>${esc(b.guestName)}</b> as a no-show? The room charge is removed and the unit is freed. Add a no-show fee as a charge if one applies.</p>`,"Mark no-show",true)) return; return patchBooking(b,{status:"no_show"},"Marked no-show","Marked no-show"); }
   if(kind==="cancel") kind="void";
+  if(kind==="uncheckin"){
+    // e.g. a guest marked In house by an old import without anyone pressing Check in: back to Confirmed, so they show as an arrival here and in Work OS "Today in the PMS"
+    if(b.status!=="checked_in") return;
+    if(!await ask(`<p style="margin:0">Undo check-in for <b>${esc(b.guestName||"Guest")}</b> (${esc(fdw(b.checkIn))} → ${esc(fdw(b.checkOut))})?</p><p class="muted" style="margin:.5em 0 0">The booking goes back to <b>Confirmed</b> (not checked in). It shows as an arrival on Today and in Work OS until someone presses Check in. Payments are not changed.</p>`,"Undo check-in")) return;
+    return patchBooking(b,{status:"confirmed",checkedInAt:null},"Check-in undone (back to confirmed)","Check-in undone");
+  }
   if(kind==="reopen"){
     if(b.status!=="checked_out"&&conflictsFor(b.unitId,b.checkIn,b.checkOut,b.id).length){ toast("Those dates are now taken on this unit. Move it first."); return; }
     const to=b.status==="checked_out"?"checked_in":"confirmed";
@@ -3194,7 +3201,7 @@ document.addEventListener("click",async e=>{
     case "open": openBooking(id); break;
     case "close": closeDlg(); break;
     case "save": e.preventDefault(); saveBooking(); break;
-    case "checkin": case "checkout": case "noshow": case "cancel": case "reopen": case "delete": case "void": doStatus(id,a); break;
+    case "checkin": case "checkout": case "noshow": case "cancel": case "reopen": case "uncheckin": case "delete": case "void": doStatus(id,a); break;
     case "add-charge": addCharge($("#c-desc").value,$("#c-amt").value); break;
     case "preset": { const x=S.settings.extras[+el.dataset.i]; if(!x) break; if(x.amount){ addCharge(x.label,x.amount); } else { $("#c-desc").value=x.label; $("#c-amt").focus(); } break; }
     case "del-charge": case "del-pay": { const b=S.bookings.find(x=>x.id===S.open?.id); if(!b) break;
