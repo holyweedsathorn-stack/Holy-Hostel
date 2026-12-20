@@ -685,7 +685,7 @@ async function boot(){
   },onErr);
   if(S.isAdmin) db.collection("expenses").onSnapshot(s=>{ S.expenses={}; s.docs.forEach(d=>S.expenses[d.id]=d.data()); if(S.view==="expenses"||S.view==="reports") render(); },onErr);
   db.collection("payouts").onSnapshot(s=>{ S.payouts={}; s.docs.forEach(d=>S.payouts[d.id]=d.data()); if(S.view==="reports") render(); },onErr);
-  db.collection("imports").where("at",">=",addDays(S.today,-90)).onSnapshot(s=>{ S.imports=s.docs.map(d=>Object.assign({id:d.id},d.data())); if($("#hg-log")&&!HG.plan) hgRender(); },onErr);
+  db.collection("imports").where("at",">=",addDays(S.today,-90)).onSnapshot(s=>{ S.imports=s.docs.map(d=>Object.assign({id:d.id},d.data())); if($("#hg-log")&&!HG.plan) hgRender(); else if(S.view==="bookings"&&S.fstatus==="last_import"&&!$("#dlg").open) render(); },onErr);
   if(CM_ON) cmBoot();
 }
 function onErr(e){ console.error(e); if(e&&e.code==="revoked"){ S.noDb=true; render(); } else toast("Live updates paused: "+(e&&e.message||e&&e.code||"")); }
@@ -1150,18 +1150,21 @@ function bkRange(){
 const BK_CHANNELS=[["airbnb","Airbnb"],["booking","Booking.com"],["walkin","Walk-in"],["other","Other OTA"]];
 const BK_PAYS=["cash","promptpay","card","ota"];
 function bkChannelGroup(b){ const c=b.channel||""; return c==="airbnb"||c==="booking"?c:(c===""||c==="walkin"||c==="direct")?"walkin":"other"; }
+const BK_STATUS=[["all","All"],["cancelled","No-show / cancelled"],["checked_in","In-house"],["upcoming","Upcoming"],["pending","Awaiting collection"],["last_import","Last logged"],["checked_out","Checked out"]];
+function bkLastImport(){ return (S.imports||[]).filter(x=>!x.prop||x.prop===S.prop).sort((a,b)=>String(b.at).localeCompare(String(a.at)))[0]||null; }
 function vBookings(){
   if(!S.ready) return `<div class="empty">Loading…</div>`;
   setTimeout(backfillThumbs,0);
   const q=S.q.trim().toLowerCase(), T=S.today;
   let rows=propBookings();
   const fs=S.fstatus;
-  if(fs==="upcoming") rows=rows.filter(b=>(LIVE(b.status)||isCancel(b.status))&&b.status!=="checked_out"&&b.checkOut>=T);
-  else if(fs==="unpaid") rows=rows.filter(b=>folio(b).balance>0);
+  // Status categories. "Last logged" = the bookings touched by the most recent file import for this location (from the import log), to check or fix them.
+  const lastImp=fs==="last_import"?bkLastImport():null;
+  if(fs==="upcoming") rows=rows.filter(b=>b.status==="confirmed"&&b.checkOut>=T);
+  else if(fs==="checked_in"||fs==="checked_out") rows=rows.filter(b=>b.status===fs);
+  else if(fs==="cancelled") rows=rows.filter(b=>isCancel(b.status)||b.status==="no_show");
   else if(fs==="pending") rows=rows.filter(b=>pendingOf(b).length);
-  else if(fs==="cancelled") rows=rows.filter(b=>isCancel(b.status));
-  else if(fs==="this_month"){ const m0=T.slice(0,7)+"-01", m1=ymAdd(T.slice(0,7),1)+"-01"; rows=rows.filter(b=>b.checkIn<m1&&b.checkOut>m0); }
-  else if(fs!=="all") rows=rows.filter(b=>b.status===fs);
+  else if(fs==="last_import"){ const ids=new Set(lastImp?(lastImp.items||[]).filter(it=>!it.undone).map(it=>it.id):[]); rows=rows.filter(b=>ids.has(b.id)); }
   // Period: a booking is shown when its stay touches the period (arrival day to departure day, both included).
   const per=S.bkPer||"any", pr=bkRange();
   if(pr) rows=rows.filter(b=>validDate(b.checkIn)&&validDate(b.checkOut)&&b.checkIn<=pr.to&&b.checkOut>=pr.from);
@@ -1172,7 +1175,7 @@ function vBookings(){
   const mks=S.bkMk||[];
   if(mks.length===1) rows=rows.filter(b=>!!b.marked===(mks[0]==="marked"));
   if(q) rows=rows.filter(b=>[b.guestName,b.phone,b.email,b.otaRef,b.ref,b.nationality,b.idNumber,unitLabel(unitById(b.unitId))].some(v=>String(v||"").toLowerCase().includes(q)));
-  rows.sort((a,b)=>fs==="upcoming"||fs==="this_month"||pr?a.checkIn.localeCompare(b.checkIn):b.checkIn.localeCompare(a.checkIn));
+  rows.sort((a,b)=>fs==="upcoming"||fs==="last_import"||pr?a.checkIn.localeCompare(b.checkIn):b.checkIn.localeCompare(a.checkIn));
   const shown=rows.slice(0,300);
   S.bkMarkedIds=rows.filter(b=>b.marked).map(b=>b.id); // ticked bookings among those the filters show, for "Unmark all"
   return `
@@ -1180,13 +1183,13 @@ function vBookings(){
     <h2 class="grow">Bookings</h2>
     ${S.canWrite?`<button class="btn" data-act="hg-import">Import (Hoteliers Guru / Airbnb)</button>`:""}
     <input type="search" id="q" placeholder="Guest, phone, ref, OTA no., room…" value="${esc(S.q)}" style="max-width:300px" aria-label="Search bookings">
-    <select id="fstatus" style="width:auto" aria-label="Filter">${[["upcoming","Upcoming & in house"],["this_month","This month"],["pending","Awaiting collection"],["unpaid","Balance due"],["confirmed","Confirmed"],["checked_in","In house"],["checked_out","Checked out"],["cancelled","Cancelled"],["no_show","No-show"],["all","All (last 13 months)"]].map(([v,l])=>`<option value="${v}" ${v===fs?"selected":""}>${l}</option>`).join("")}</select>
+    <select id="fstatus" style="width:auto" aria-label="Filter">${BK_STATUS.map(([v,l])=>`<option value="${v}" ${v===fs?"selected":""}>${l}</option>`).join("")}</select>
   </div>
   <div class="bar-row" style="gap:8px;flex-wrap:wrap;align-items:center">
     <select id="bk-per" style="width:auto" aria-label="Period">${[["any","Any dates"],["day","Day"],["week","Week"],["month","Month"],["custom","Custom dates"]].map(([v,l])=>`<option value="${v}" ${v===per?"selected":""}>${l}</option>`).join("")}</select>
     ${per==="custom"?`<span class="muted" style="font-size:.85rem">From</span><span style="width:150px">${dateField("bk-from",pr.from,'aria-label="From date"')}</span><span class="muted" style="font-size:.85rem">to</span><span style="width:150px">${dateField("bk-to",pr.to,'aria-label="To date"')}</span>`
       :pr?`<span style="width:150px">${dateField("bk-date",S.bkDate||S.today,'aria-label="Date"')}</span>${per!=="day"?`<span class="muted" style="font-size:.85rem">${esc(fd(pr.from))} – ${esc(fd(pr.to))}</span>`:""}`:""}
-    <span class="muted" style="font-size:.85rem">${rows.length} booking${rows.length===1?"":"s"}${pr?" · stays touching these dates":""}</span>
+    <span class="muted" style="font-size:.85rem">${rows.length} booking${rows.length===1?"":"s"}${pr?" · stays touching these dates":""}${fs==="last_import"?(lastImp?` · from import of <b>${esc(lastImp.file||lastImp.source||"file")}</b> on ${esc(dts(lastImp.at))}`:" · no imports in the last 90 days"):""}</span>
   </div>
   <div class="bar-row" style="gap:8px 16px;flex-wrap:wrap;align-items:center">
     <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:.85rem">Channel</b><span class="seg" role="group" aria-label="Channel">${BK_CHANNELS.map(([v,l])=>`<label><input type="checkbox" name="bk-chk" value="${v}" ${chs.includes(v)?"checked":""}><span>${l}</span></label>`).join("")}</span></span>
@@ -3318,7 +3321,7 @@ document.addEventListener("change",e=>{
   if(t.name==="rep-scope"){ S.repScope=t.value; try{localStorage.setItem("hh-repscope",t.value);}catch(_){} render(); return; }
   if(t.id==="fstatus"){ S.fstatus=t.value; render(); }
   // Bookings period and source filters. Picking a period shows every status for it unless a status is chosen.
-  if(t.id==="bk-per"){ S.bkPer=t.value; if(t.value!=="any"&&(S.fstatus==="upcoming"||S.fstatus==="this_month")) S.fstatus="all";
+  if(t.id==="bk-per"){ S.bkPer=t.value; if(t.value!=="any"&&S.fstatus==="upcoming") S.fstatus="all";
     if(t.value==="custom"&&!validDate(S.bkFrom)){ S.bkFrom=S.today; S.bkTo=addDays(S.today,6); } render(); return; }
   if(t.name==="bk-mk"){ S.bkMk=[...document.querySelectorAll('input[name="bk-mk"]:checked')].map(x=>x.value); render(); return; }
   if(t.name==="bk-chk"||t.name==="bk-pay"){ const all=[...document.querySelectorAll(`input[name="${t.name}"]:checked`)].map(x=>x.value); if(t.name==="bk-chk") S.bkChs=all; else S.bkPays=all; render(); return; }
