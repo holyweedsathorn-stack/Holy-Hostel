@@ -1,12 +1,12 @@
 /* POST /api/workos/booking-status
- * Body: { bookingId, action: "check_in" | "check_out", staffName, allowBalance }
- * Marks a booking checked in / out from Work OS. Needs "Authorization: Bearer <WORKOS_API_SECRET>".
+ * Body: { bookingId, action: "check_in" | "check_out" | "undo_check_in", staffName, allowBalance }
+ * Marks a booking checked in / out from Work OS, or undoes a check-in (back to confirmed). Needs "Authorization: Bearer <WORKOS_API_SECRET>".
  * Anything that changes dates or money (early arrival, early departure, closed month) is refused:
  * staff do those in the PMS, where the usual prompts handle them. */
 "use strict";
 const { authorize, send, sb, doc, docs, todayBkk, balanceOf, closedMonthsHit, shape } = require("./_shared");
 
-const NEED = { check_in: "confirmed", check_out: "checked_in" };
+const NEED = { check_in: "confirmed", check_out: "checked_in", undo_check_in: "checked_in" };
 
 module.exports = async (req, res) => {
   if (req.method !== "POST") return send(res, 405, { ok: false, code: "method_not_allowed" });
@@ -15,7 +15,7 @@ module.exports = async (req, res) => {
   if (typeof body === "string") { try { body = JSON.parse(body); } catch (e) { body = null; } }
   const { bookingId, action, staffName, allowBalance } = body || {};
   if (typeof bookingId !== "string" || !bookingId || !(action in NEED)) {
-    return send(res, 400, { ok: false, code: "bad_request", message: "Send bookingId and action (check_in or check_out)." });
+    return send(res, 400, { ok: false, code: "bad_request", message: "Send bookingId and action (check_in, check_out or undo_check_in)." });
   }
   try {
     const [b, settings] = await Promise.all([doc("bookings", bookingId), doc("settings", "main")]);
@@ -34,6 +34,19 @@ module.exports = async (req, res) => {
       if (closed.length) return refuse("month_closed", "This stay is in a closed month (" + closed.join(", ") + "). The owner has to do this in the PMS.");
       const balance = balanceOf(b);
       if (action === "check_out" && balance > 0 && allowBalance !== true) return refuse("balance_due", "This guest still owes ฿" + balance.toFixed(2) + ".", { balance });
+    }
+
+    // Undo check-in: back to confirmed (not checked in), unlinked from the Work OS stay, so the guest
+    // shows as an arrival again on both apps. Same history entry shape as the PMS.
+    if (action === "undo_check_in") {
+      if (b.status === "confirmed") return send(res, 200, { ok: true, already: true, booking: out(b) });
+      if (b.status !== "checked_in") return send(res, 409, { ok: false, code: "wrong_status", message: "This booking is " + String(b.status || "").replace("_", " ") + " in the PMS.", booking: out(b) });
+      const now = new Date().toISOString();
+      const staff = typeof staffName === "string" && staffName.trim() ? " (" + staffName.trim().slice(0, 80) + ")" : "";
+      const history = (Array.isArray(b.history) ? b.history : []).concat([{ at: now, by: null, action: "Check-in undone via Work OS" + staff }]).slice(-60);
+      const patch = { status: "confirmed", checkedInAt: null, workosStayId: null, history, updatedAt: now, updatedBy: null };
+      await sb("rpc/doc_merge", { method: "POST", body: JSON.stringify({ p_collection: "bookings", p_id: bookingId, p_patch: patch }) });
+      return send(res, 200, { ok: true, booking: out(Object.assign({}, b, patch)) });
     }
 
     const r = await sb("rpc/workos_set_booking_status", {

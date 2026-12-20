@@ -5,7 +5,8 @@
  * Needs "Authorization: Bearer <WORKOS_API_SECRET>".
  *
  * - If exactly one PMS booking is already waiting for this guest (same OTA booking number, or same
- *   name arriving now), that booking is checked in instead of making a second one.
+ *   name arriving now), that booking is checked in instead of making a second one. A same-name booking
+ *   already marked in house in the PMS (and not linked to another Work OS stay) is linked as it is.
  * - Otherwise a new booking is created in the same shape the PMS saves its own bookings
  *   (saveBooking in index.html), already checked in, so it shows on the calendar and in reports.
  *   The payment goes on as "to collect" (cash, PromptPay for a bank transfer, or OTA Collected):
@@ -66,6 +67,11 @@ module.exports = async (req, res) => {
     let match = otaRef ? here.filter(b => String(b.otaRef || "") === otaRef) : [];
     if (!match.length && norm(body.guestName)) {
       match = here.filter(b => b.status === "confirmed" && b.checkIn <= checkIn && norm(b.guestName) === norm(body.guestName));
+      // Same name, already marked in house in the PMS (e.g. by an import) and not yet tied to a Work OS stay:
+      // that's this guest too, so link to it instead of making a second booking.
+      if (!match.length) {
+        match = here.filter(b => b.status === "checked_in" && !b.workosStayId && b.checkIn <= checkIn && norm(b.guestName) === norm(body.guestName));
+      }
     }
     if (match.length > 1) {
       return send(res, 409, { ok: false, code: "duplicate_guest", message: `The PMS has ${match.length} bookings for ${str(body.guestName, 200) || "this guest"} right now. Pick the right one from "Today in the PMS".` });
