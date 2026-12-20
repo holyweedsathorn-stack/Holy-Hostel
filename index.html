@@ -1388,7 +1388,8 @@ function hgPlan(parsed){
   const missing=bFrom?S.bookings.filter(b=>b.id.startsWith("hg_")&&!ids.has(b.id)&&LIVE(b.status)&&chans.has(b.channel)&&b.hgBookDate>=bFrom&&b.hgBookDate<=bTo&&(b.prop||unitProp(unitById(b.unitId)))===prop):[];
   return {prop,items,missing,bFrom,bTo,title:parsed.title,source:parsed.source||"Hoteliers Guru"};
 }
-function hgStatusFor(ci,co){ return co<=S.today?"checked_out":ci<=S.today?"checked_in":"confirmed"; }
+// Imported stays wait as "confirmed" until staff press Check in (they then show in Today's arrivals and in Work OS "Today in the PMS"). Only stays that already ended before today come in as checked out.
+function hgStatusFor(ci,co){ return co<S.today?"checked_out":"confirmed"; }
 async function hgOpen(){
   HG.rows=null; HG.plan=null; HG.file=""; HG.cancelMissing=false;
   S.open=null; hgRender(); $("#dlg").showModal();
