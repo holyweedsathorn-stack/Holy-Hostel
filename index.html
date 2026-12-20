@@ -241,6 +241,9 @@ tr.pend td{background:color-mix(in srgb,var(--warn-soft) 45%,transparent)}
 .ob-booking{--pm:#2F6BD8} .ob-airbnb{--pm:#E0565B} .ob-other{--pm:var(--muted)}
 .ota-bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line-2);margin:0 16px 12px;gap:2px}
 .ota-bar span{background:var(--pm)}
+.linkish{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left}
+.linkish:hover b{text-decoration:underline}
+.imp-acc summary{border-left-color:var(--accent)}
 .disc-tab{border-top:1px solid var(--line-2)}
 .disc-tab summary{display:flex;align-items:center;gap:10px;padding:10px 16px;cursor:pointer;list-style:none}
 .disc-tab summary::-webkit-details-marker{display:none}
@@ -682,6 +685,7 @@ async function boot(){
   },onErr);
   if(S.isAdmin) db.collection("expenses").onSnapshot(s=>{ S.expenses={}; s.docs.forEach(d=>S.expenses[d.id]=d.data()); if(S.view==="expenses"||S.view==="reports") render(); },onErr);
   db.collection("payouts").onSnapshot(s=>{ S.payouts={}; s.docs.forEach(d=>S.payouts[d.id]=d.data()); if(S.view==="reports") render(); },onErr);
+  db.collection("imports").where("at",">=",addDays(S.today,-90)).onSnapshot(s=>{ S.imports=s.docs.map(d=>Object.assign({id:d.id},d.data())); if($("#hg-log")&&!HG.plan) hgRender(); },onErr);
   if(CM_ON) cmBoot();
 }
 function onErr(e){ console.error(e); if(e&&e.code==="revoked"){ S.noDb=true; render(); } else toast("Live updates paused: "+(e&&e.message||e&&e.code||"")); }
@@ -1330,7 +1334,7 @@ function payoutRender(P){
         <td class="r num">${money(i.r.amount)}</td><td class="r num">−${money(i.fee)}<br><small class="muted">${money(i.r.comm)} + VAT ${money(i.r.vat)} + fee ${money(i.r.psf)}</small></td><td class="r num"><b>${money(i.r.net)}</b></td><td>${esc(dmy(i.r.payDate))}</td></tr>`).join("")}</tbody></table></div>`;
 }
 async function payoutImport(P){
-  let done=0, fail=0; const work=P.items.filter(i=>i.action==="apply");
+  let done=0, fail=0; const work=P.items.filter(i=>i.action==="apply"), log=[];
   for(const i of work){
     const r=i.r, b=i.ex, n=nightsBetween(b.checkIn,b.checkOut);
     const fee={id:"ota_fee",kind:"discount",src:"payout",desc:"Discount · Booking.com commission & fees",amount:-i.fee,reason:"OTA commission",date:b.checkIn,detail:{commission:r.comm,vat:r.vat,paymentFee:r.psf},by:S.uid||null};
@@ -1345,12 +1349,71 @@ async function payoutImport(P){
     if(n&&Math.abs(folio(b).room-r.amount)>=1) patch.rate=r.amount/n;
     if(isCancel(b.status)) Object.assign(patch,{status:hgStatusFor(b.checkIn,b.checkOut),voidReason:null});
     const h=(b.history||[]).concat([hist(`Booking.com payout ${dmy(r.payDate)}: ${money(r.amount)} − ${money(i.fee)} commission & fees = ${money(r.net)} collected (${r.payoutId})`)]).slice(-60);
-    try{ await bRef(b.id).update(Object.assign(patch,{history:h,updatedAt:nowIso(),updatedBy:S.uid||null})); done++; }
+    const ts=nowIso(), full=Object.assign(patch,{history:h,updatedAt:ts,updatedBy:S.uid||null}), before=impBefore(b,Object.keys(full));
+    try{ await bRef(b.id).update(full); done++; log.push({id:b.id,guest:b.guestName,no:b.otaRef||r.no||"",ch:chanLabel(b.channel),ci:b.checkIn,co:b.checkOut,ts,act:"payout",amount:r.net,before}); }
     catch(e){ fail++; console.error(e); }
     if(done%10===0){ const g=$("#hg-go"); if(g) g.textContent=`Recording… ${done}/${work.length}`; }
   }
+  await impSaveLog(Object.assign({},P,{kind:"payout"}),log);
   HG.busy=false; closeDlg();
   toast(fail?`Recorded ${done} payouts, ${fail} failed. Import the file again.`:`Recorded ${done} Booking.com payout${done===1?"":"s"}`);
+}
+/* ---------- IMPORT LOG + UNDO ---------- */
+// Each import saves one "imports" record listing every booking it created, updated or cancelled,
+// with the fields as they were before, so the whole import or any single booking can be undone.
+function impBefore(b,keys){ const o={}; for(const k of keys) o[k]=b[k]===undefined?null:JSON.parse(JSON.stringify(b[k])); return o; }
+async function impSaveLog(P,items){
+  if(!items.length) return; const counts={}; for(const it of items) counts[it.act]=(counts[it.act]||0)+1;
+  try{ await S.db.collection("imports").doc(rid()+rid()).set({at:nowIso(),by:S.uid||null,file:HG.file||"",source:P.source||"",kind:P.kind||"bookings",prop:P.prop||null,counts,items}); }
+  catch(e){ console.error(e); toast("Imported, but the import log couldn't be saved."); }
+}
+const IMP_ACT={new:"New",update:"Updated",cancel:"Cancelled",payout:"Payout recorded"};
+function impChanged(it){
+  const b=S.bookings.find(x=>x.id===it.id); if(!b) return "No longer in the PMS";
+  if(it.act==="new") return b.updatedAt||b.thumb||+b.imgCount?"Changed since import":"";
+  return b.updatedAt!==it.ts?"Changed since import":"";
+}
+function impCounts(c){ c=c||{}; return [["new","new"],["update","updated"],["cancel","cancelled"],["payout","payouts"]].filter(([k])=>c[k]).map(([k,l])=>`${c[k]} ${l}`).join(" · ")||"—"; }
+function importLogHtml(){
+  const L=(S.imports||[]).slice().sort((a,b)=>String(b.at).localeCompare(String(a.at))).slice(0,30);
+  resolveNames(L.map(x=>x.by));
+  return `<div id="hg-log" style="margin-top:14px"><div class="panel-h" style="padding:0 0 6px"><h3>Import log</h3><span class="muted">Last 90 days · tap an import to see each booking</span></div>
+    ${L.length?`<div class="acc-list" style="border:1px solid var(--line);border-radius:var(--r)">${L.map(x=>{ const its=x.items||[], left=its.filter(it=>!it.undone), id="implog:"+x.id;
+      return `<details class="acc imp-acc" data-acc="${id}" ${S.accOpen.has(id)?"open":""}>
+      <summary><span style="display:flex;flex-direction:column;gap:2px;min-width:0"><b class="nowrap">${esc(dts(x.at))} · ${esc(x.source||"Import")}</b><small class="muted" style="overflow:hidden;text-overflow:ellipsis">${esc(x.file||"")}${x.prop?" · "+esc(withProp(x.prop,()=>propInfo().name)):""} · ${esc(x.by?(S.names[x.by]||"Staff"):"—")}</small></span>
+        <span class="muted acc-amt" style="font-weight:400">${x.undoneAt?`<span class="pill st-cancelled">Undone</span>`:`${impCounts(x.counts)}${left.length<its.length?` · ${its.length-left.length} undone`:""}`}</span><span class="chev" aria-hidden="true">›</span></summary>
+      <div class="tbl-wrap"><table><thead><tr><th>Guest</th><th>Import did</th><th class="r">${S.canWrite&&left.length?`<button class="btn small danger" data-act="imp-undo" data-log="${x.id}">Undo all (${left.length})</button>`:""}</th></tr></thead>
+      <tbody>${its.map(it=>{ const why=it.undone?"":impChanged(it);
+        return `<tr class="${it.undone?"void-row":""}"><td>${S.bookings.some(b=>b.id===it.id)?`<button class="linkish" data-act="open" data-id="${esc(it.id)}"><b>${esc(it.guest||"Guest")}</b></button>`:`<b>${esc(it.guest||"Guest")}</b>`}<br><small class="muted">${esc(dmy(it.ci))} → ${esc(dmy(it.co))} · ${esc(it.ch||"")}${it.no?` · <span class="mono">${esc(it.no)}</span>`:""}</small></td>
+          <td>${IMP_ACT[it.act]||it.act}${it.act==="payout"&&it.amount!=null?`<br><small class="muted">${money(it.amount)}</small>`:""}</td>
+          <td class="r">${it.undone?`<small class="muted">Undone ${esc(dts(it.undone))}</small>`:why?`<small class="muted">${esc(why)}</small>`:S.canWrite?`<button class="btn small ${it.act==="new"?"danger":""}" data-act="imp-undo" data-log="${x.id}" data-item="${esc(it.id)}">${it.act==="new"?"Delete":"Restore"}</button>`:""}</td></tr>`; }).join("")}</tbody></table></div>
+    </details>`; }).join("")}</div>`:`<div class="empty" style="border:1px solid var(--line);border-radius:var(--r)">No imports yet.</div>`}</div>`;
+}
+async function impUndo(logId,itemId){
+  const L=(S.imports||[]).find(x=>x.id===logId); if(!L||!S.canWrite) return;
+  const items=(L.items||[]).filter(it=>!it.undone&&(!itemId||it.id===itemId)); if(!items.length) return;
+  const ok=[], skip=[]; for(const it of items){ const why=impChanged(it); (why?skip:ok).push({it,why}); }
+  if(!ok.length){ toast(skip.length===1?`${skip[0].it.guest}: ${skip[0].why.toLowerCase()}, left as it is.`:"All of these were changed since the import, so they were left as they are."); return; }
+  const nNew=ok.filter(x=>x.it.act==="new").length, nOld=ok.length-nNew;
+  const msg=`<p style="margin:0">${itemId?`<b>${esc(ok[0].it.guest)}</b> (${esc(dmy(ok[0].it.ci))} → ${esc(dmy(ok[0].it.co))}): `:`Undo the import of <b>${esc(L.file||L.source)}</b> from ${esc(dts(L.at))}?`}</p>
+    <ul style="margin:.5em 0 0;padding-left:1.2em">${nNew?`<li>${itemId?"This booking was created by the import and":`${nNew} booking${nNew===1?"":"s"} created by the import`} will be <b>deleted</b>.</li>`:""}${nOld?`<li>${itemId?"This booking":`${nOld} booking${nOld===1?"":"s"} updated, cancelled or paid out by the import`} will go back to how ${itemId||nOld===1?"it was":"they were"} before.</li>`:""}
+    ${skip.length?`<li>${skip.length} changed since the import (for example checked in or collected) will be left as they are: ${skip.slice(0,6).map(x=>esc(x.it.guest)).join(", ")}${skip.length>6?"…":""}</li>`:""}</ul>`;
+  if(!await ask(msg,itemId?(nNew?"Delete booking":"Restore booking"):"Undo import",true)) return;
+  let done=0, fail=0;
+  for(const {it} of ok){
+    try{
+      if(it.act==="new") await bRef(it.id).delete();
+      else { const b=S.bookings.find(x=>x.id===it.id), before=it.before||{};
+        const h=(before.history||b.history||[]).concat([hist(`Import undone (${L.file||L.source||"file"}, ${dts(L.at)})`)]).slice(-60);
+        // updatedAt goes back to its earlier value too, so an older import of the same booking can still be undone after this one
+        await bRef(it.id).update(Object.assign({},before,{history:h})); }
+      it.undone=nowIso(); done++;
+    }catch(e){ fail++; console.error(e); }
+  }
+  const all=(L.items||[]).every(it=>it.undone);
+  await guard(()=>S.db.collection("imports").doc(L.id).update({items:L.items,undoneAt:all?nowIso():null,undoneBy:all?(S.uid||null):null}));
+  if($("#hg-log")) hgRender();
+  toast(fail?`Undid ${done}, ${fail} failed. Try again.`:`Undid ${done} booking${done===1?"":"s"}${skip.length?` · ${skip.length} left as they were`:""}`);
 }
 function hgRoomMap(){ try{ return JSON.parse(localStorage.getItem("hh-roommap")||"{}"); }catch(e){ return {}; } }
 function hgGroupFor(room){ const m=hgRoomMap()[room]; return m==="skip"?"skip":(m||hgGroup(room)); }
@@ -1397,7 +1460,7 @@ async function hgOpen(){
 function hgRender(){
   const P=HG.plan, cnt=k=>P?P.items.filter(i=>i.action===k).length:0;
   const body=P&&P.kind==="payout"?payoutRender(P):!P?`<label class="dropzone" for="hg-file" style="padding:28px 16px"><span class="dz-plus">+</span><b>Choose a Hoteliers Guru, Airbnb or Booking.com payout file</b><small>Hoteliers Guru → Reports → Reservation report → Export (.xlsx)<br>Airbnb → Reservations or Earnings → Export (.csv)<br>Booking.com extranet → Finance → Payouts → download month (.csv)</small></label><input type="file" id="hg-file" accept=".xlsx,.xls,.csv" hidden>
-      <div class="muted" style="font-size:.85rem">Bookings are matched by reservation number, so importing the same or an overlapping file again only updates what changed. Imported bookings come in as <b>awaiting collection</b> and only count as income after someone clicks <b>Collect</b> (choose Cash, Card, PromptPay or OTA Collected). Dorm guests get any free bed, 401 first.</div>`
+      <div class="muted" style="font-size:.85rem">Bookings are matched by reservation number, so importing the same or an overlapping file again only updates what changed. Imported bookings come in as <b>awaiting collection</b> and only count as income after someone clicks <b>Collect</b> (choose Cash, Card, PromptPay or OTA Collected). Dorm guests get any free bed, 401 first.</div>${importLogHtml()}`
     :`<div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
         ${[["New",cnt("new")],["Updated",cnt("update")],["Unchanged",cnt("same")],["Cancelled",cnt("cancel")],["Already in PMS",cnt("dup")],["Problems",cnt("error")],["No free room/bed",P.items.filter(i=>i.over&&(i.action==="new"||i.action==="update")).length]].map(([l,v])=>`<div class="kpi"><span class="label">${l}</span><span class="v">${v}</span></div>`).join("")}</div>
       <div class="muted" style="font-size:.85rem">${esc(HG.file)} · ${esc(withProp(P.prop,()=>propInfo().name))} · booked ${esc(dmy(P.bFrom))} – ${esc(dmy(P.bTo))} · ${P.items.length} reservations</div>
@@ -1428,7 +1491,7 @@ async function hgImport(){
   const P=HG.plan; if(!P||HG.busy) return; HG.busy=true; hgRender();
   if(P.kind==="payout") return payoutImport(P);
   const work=P.items.filter(i=>i.action==="new"||i.action==="update");
-  let done=0, fail=0;
+  let done=0, fail=0; const log=[];
   for(const i of work){
     const r=i.r, n=nightsBetween(r.ci,r.co);
     // not every OTA booking is paid yet: it waits as "awaiting collection" and only counts as income once someone clicks Collect
@@ -1436,10 +1499,12 @@ async function hgImport(){
     const pay={id:"hg_pay",mk:"ota",method:"OTA Collected",amount:payout,note:`Expected from ${r.chName}`,status:"pending",date:r.ci,expDate:r.ci,createdAt:nowIso(),by:S.uid||null};
     const feeCharge=fee>0?{id:"ota_fee",kind:"discount",desc:`Discount · ${r.chName} service fee`,amount:-fee,reason:"OTA commission",date:r.ci,by:S.uid||null}:null;
     const data={guestName:r.guest,checkIn:r.ci,checkOut:r.co,rate:n?r.total/n:0,channel:r.channel,otaRef:r.no,unitId:i.unit.id,prop:P.prop,overbooked:!!i.over,source:"hg",hgBookDate:r.book||"",hgStatus:r.status};
+    const ts=nowIso(), li={id:i.id,guest:r.guest,no:r.no,ch:r.chName,ci:r.ci,co:r.co,ts};
     try{
       if(!i.ex){
-        await S.db.collection("bookings").doc(i.id).set(Object.assign({},data,{guests:1,status:hgStatusFor(r.ci,r.co),ref:r.no.slice(-8).toUpperCase(),charges:feeCharge?[feeCharge]:[],payments:[pay],notes:"",createdAt:nowIso(),createdBy:S.uid||null,
-          history:[{at:nowIso(),by:S.uid||null,action:`Imported from ${P.source} (${r.chName} ${r.no}) · ${fee?`${money(r.total)} − ${money(fee)} service fee = `:""}${money(payout)} awaiting collection`}]}));
+        await S.db.collection("bookings").doc(i.id).set(Object.assign({},data,{guests:1,status:hgStatusFor(r.ci,r.co),ref:r.no.slice(-8).toUpperCase(),charges:feeCharge?[feeCharge]:[],payments:[pay],notes:"",createdAt:ts,createdBy:S.uid||null,
+          history:[{at:ts,by:S.uid||null,action:`Imported from ${P.source} (${r.chName} ${r.no}) · ${fee?`${money(r.total)} − ${money(fee)} service fee = `:""}${money(payout)} awaiting collection`}]}));
+        log.push(Object.assign(li,{act:"new"}));
       } else {
         const old=(i.ex.payments||[]).find(p=>p.id==="hg_pay");
         // keep money that was already collected; only refresh a payment that is still waiting (or was voided by a cancellation)
@@ -1449,20 +1514,23 @@ async function hgImport(){
         const charges=(i.ex.charges||[]).filter(c=>c.id!=="ota_fee").concat(feeCharge?[feeCharge]:payoutFee?[payoutFee]:[]);
         const patch=Object.assign({},data,{payments,charges}); if(isCancel(i.ex.status)) Object.assign(patch,{status:hgStatusFor(r.ci,r.co),voidReason:null});
         const h=(i.ex.history||[]).concat([hist(`Updated from ${P.source} import`)]).slice(-60);
-        await S.db.collection("bookings").doc(i.id).update(Object.assign(patch,{history:h,updatedAt:nowIso(),updatedBy:S.uid||null}));
+        const full=Object.assign(patch,{history:h,updatedAt:ts,updatedBy:S.uid||null});
+        const before=impBefore(i.ex,Object.keys(full));
+        await S.db.collection("bookings").doc(i.id).update(full);
+        log.push(Object.assign(li,{act:"update",before}));
       }
       done++;
     }catch(e){ fail++; console.error(e); }
     if(done%10===0){ const g=$("#hg-go"); if(g) g.textContent=`Importing… ${done}/${work.length}`; }
   }
-  for(const i of P.items.filter(x=>x.action==="cancel")){ const b=i.ex;
-    try{ await bRef(b.id).update({status:"cancelled",voidReason:`Cancelled on ${i.r.chName}`,voidedAt:nowIso(),voidedBy:S.uid||null,payments:(b.payments||[]).map(p=>Object.assign({},p,{voided:true})),history:(b.history||[]).concat([hist(`Cancelled on ${i.r.chName} (from ${P.source} import)`)]).slice(-60),updatedAt:nowIso()}); done++; }
-    catch(e){ fail++; console.error(e); } }
-  if(HG.cancelMissing) for(const b of P.missing){
-    try{ await bRef(b.id).update({status:"cancelled",voidReason:"Not in Hoteliers Guru export (cancelled on OTA)",voidedAt:nowIso(),voidedBy:S.uid||null,
-      payments:(b.payments||[]).map(p=>Object.assign({},p,{voided:true})),history:(b.history||[]).concat([hist("Cancelled: missing from Hoteliers Guru export")]).slice(-60),updatedAt:nowIso()}); done++; }
-    catch(e){ fail++; console.error(e); }
-  }
+  const cancelOne=async(b,reason,note)=>{ const ts=nowIso();
+    const patch={status:"cancelled",voidReason:reason,voidedAt:ts,voidedBy:S.uid||null,payments:(b.payments||[]).map(p=>Object.assign({},p,{voided:true})),history:(b.history||[]).concat([hist(note)]).slice(-60),updatedAt:ts};
+    const before=impBefore(b,Object.keys(patch));
+    try{ await bRef(b.id).update(patch); done++; log.push({id:b.id,guest:b.guestName,no:b.otaRef||"",ch:chanLabel(b.channel),ci:b.checkIn,co:b.checkOut,ts,act:"cancel",before}); }
+    catch(e){ fail++; console.error(e); } };
+  for(const i of P.items.filter(x=>x.action==="cancel")) await cancelOne(i.ex,`Cancelled on ${i.r.chName}`,`Cancelled on ${i.r.chName} (from ${P.source} import)`);
+  if(HG.cancelMissing) for(const b of P.missing) await cancelOne(b,"Not in Hoteliers Guru export (cancelled on OTA)","Cancelled: missing from Hoteliers Guru export");
+  await impSaveLog(P,log);
   HG.busy=false; closeDlg();
   toast(fail?`Imported ${done}, ${fail} failed. Try importing the file again.`:`Imported ${done} change${done===1?"":"s"} from ${P.source}`);
 }
@@ -3197,6 +3265,7 @@ document.addEventListener("click",async e=>{
     case "hg-close": if(!HG.busy) closeDlg(); break;
     case "hg-again": HG.plan=null; hgRender(); break;
     case "hg-go": hgImport(); break;
+    case "imp-undo": e.stopPropagation(); await impUndo(el.dataset.log,el.dataset.item||null); break;
     case "payout": editPayout(el.dataset.prop,el.dataset.ym,el.dataset.ch); break;
     case "rep-csv": if(S.repData) save(`holy-hostel-${S.rep.from}_to_${S.rep.to}.csv`,reportCsv()); break;
     case "unit-save": unitSave(id); break;
