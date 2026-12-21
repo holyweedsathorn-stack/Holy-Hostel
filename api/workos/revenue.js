@@ -68,7 +68,10 @@ module.exports = async (req, res) => {
 
     const end = addDays(to, 1);
     const dates = [...Array(days)].map((_, i) => addDays(from, i));
-    const day = dates.map(d => ({ date: d, sold: 0, roomRev: 0, extras: 0, discounts: 0, comm: 0 }));
+    const day = dates.map(d => ({ date: d, sold: 0, soldDorm: 0, roomRev: 0, extras: 0, discounts: 0, comm: 0 }));
+    const isDorm = b => (unitsById[b.unitId] || {}).type === "dorm";
+    // Arrivals in the range and guests in house now, from the PMS's own check-ins.
+    const arrivals = { stays: 0, nights: 0 }, inHouse = { private: 0, dorm: 0 };
     // commission per channel per day, so an invoice can replace a month's estimate
     const commBy = {};
     const chans = {};
@@ -84,6 +87,8 @@ module.exports = async (req, res) => {
         if (isDisc(c)) day[i].discounts += -a; else day[i].extras += a;
       }
       if (!LIVE(b.status)) continue;
+      if (b.status === "checked_in") inHouse[isDorm(b) ? "dorm" : "private"]++;
+      if (b.checkIn >= from && b.checkIn < end && N > 0) { arrivals.stays++; arrivals.nights += N; }
       const s = b.checkIn > from ? b.checkIn : from, e = b.checkOut < end ? b.checkOut : end, n = nightsBetween(s, e);
       if (n <= 0) continue;
       const hasFee = sp.fee > 0 || (b.charges || []).some(c => c.id === "ota_fee");
@@ -94,7 +99,7 @@ module.exports = async (req, res) => {
       for (let k = 0; k < n; k++) {
         const i = idx(s) + k;
         const nightComm = rate * cp / 100 + sp.fee / N;
-        day[i].sold++; day[i].roomRev += rate; day[i].discounts += sp.disc / N; day[i].comm += nightComm;
+        day[i].sold++; if (isDorm(b)) day[i].soldDorm++; day[i].roomRev += rate; day[i].discounts += sp.disc / N; day[i].comm += nightComm;
         cb[i] += nightComm; ch.rev += rate;
       }
     }
@@ -121,7 +126,7 @@ module.exports = async (req, res) => {
     for (const [c, cb] of Object.entries(commBy)) if (chans[c]) chans[c].comm = cb.reduce((t, v) => t + v, 0);
 
     const out = day.map(d => ({
-      date: d.date, sold: d.sold, roomRev: r2(d.roomRev), extras: r2(d.extras), discounts: r2(d.discounts), comm: r2(d.comm),
+      date: d.date, sold: d.sold, soldDorm: d.soldDorm, roomRev: r2(d.roomRev), extras: r2(d.extras), discounts: r2(d.discounts), comm: r2(d.comm),
       net: r2(d.roomRev + d.extras - d.discounts - d.comm),
     }));
     const sum = k => r2(out.reduce((t, d) => t + d[k], 0));
@@ -130,6 +135,7 @@ module.exports = async (req, res) => {
       units_by_type: sellable.reduce((t, u) => (t[u.type] = (t[u.type] || 0) + 1, t), {}),
       totals: { sold: sum("sold"), avail: sellable.length * days, roomRev: sum("roomRev"), extras: sum("extras"), discounts: sum("discounts"), comm: sum("comm"), net: sum("net") },
       channels: Object.fromEntries(Object.entries(chans).map(([k, x]) => [k, Object.assign({}, x, { rev: r2(x.rev), comm: r2(x.comm) })])),
+      arrivals, in_house: inHouse,
       days: out,
     });
   } catch (e) {
