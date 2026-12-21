@@ -1,5 +1,8 @@
 /* POST /api/workos/sync
- * Body: { ids: ["bookingId", ...] }  (bookings Work OS already has on its hostel log, up to 300)
+ * Body: { ids: ["bookingId", ...], props: ["sathorn", "s22"] }
+ *   ids: bookings Work OS already has on its hostel log, up to 300
+ *   props: the hostels whose guests to send (default: Sathorn only, as older Work OS versions expect).
+ *   Each booking says its hostel in `prop`.
  * Everything Work OS needs to keep its hostel log the same as the PMS:
  *   - every booking checked in right now,
  *   - bookings checked out in the last few days (so a guest checked in and out on the PMS
@@ -7,7 +10,7 @@
  *   - the current state of each booking in `ids` (cancelled, moved, dates changed, ...).
  * The PMS is the source of truth for status, dates and room. Needs "Authorization: Bearer <WORKOS_API_SECRET>". */
 "use strict";
-const { authorize, send, docs, doc, todayBkk, addDays, bookingProp, shape } = require("./_shared");
+const { authorize, send, docs, doc, todayBkk, addDays, bookingProp, shape, PROPS } = require("./_shared");
 
 const MAX_IDS = 300;
 const RECENT_DAYS = 3;
@@ -21,7 +24,9 @@ module.exports = async (req, res) => {
   const ids = Array.isArray(raw) ? [...new Set(raw.filter(id => typeof id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(id)))] : null;
   if (!ids || ids.length > MAX_IDS) return send(res, 400, { ok: false, code: "bad_request", message: `Send ids: up to ${MAX_IDS} booking ids.` });
 
-  const today = todayBkk(), since = addDays(today, -RECENT_DAYS), prop = "sathorn";
+  const asked = body && Array.isArray(body.props) ? body.props.filter(p => PROPS.includes(p)) : [];
+  const props = new Set(asked.length ? asked : ["sathorn"]);
+  const today = todayBkk(), since = addDays(today, -RECENT_DAYS);
   try {
     const [units, settings, inHouse, recentOut, linked] = await Promise.all([
       docs("units"),
@@ -33,7 +38,7 @@ module.exports = async (req, res) => {
     const unitsById = Object.fromEntries(units.map(u => [u.id, u]));
     const byId = new Map();
     for (const b of linked) byId.set(b.id, b); // linked ones whatever their status or property
-    for (const b of inHouse.concat(recentOut)) if (bookingProp(b, unitsById) === prop) byId.set(b.id, b);
+    for (const b of inHouse.concat(recentOut)) if (props.has(bookingProp(b, unitsById))) byId.set(b.id, b);
     send(res, 200, {
       ok: true, date: today,
       bookings: [...byId.values()].map(b => Object.assign(shape(b, unitsById, settings, today), { workosStayId: b.workosStayId || null })),

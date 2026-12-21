@@ -2,13 +2,13 @@
  * Today's arrivals and in-house guests for the Work OS check-in screen.
  * Same lists as the PMS "Today" screen (vTodayLive in index.html). Needs "Authorization: Bearer <WORKOS_API_SECRET>". */
 "use strict";
-const { authorize, send, docs, doc, todayBkk, validDate, bookingProp, shape } = require("./_shared");
+const { authorize, send, docs, doc, todayBkk, validDate, bookingProp, shape, propOf } = require("./_shared");
 
 module.exports = async (req, res) => {
   if (req.method !== "GET") return send(res, 405, { ok: false, code: "method_not_allowed" });
   if (!authorize(req, res)) return;
   const date = req.query && validDate(req.query.date) ? req.query.date : todayBkk();
-  const prop = (req.query && req.query.prop) || "sathorn";
+  const prop = propOf(req.query && req.query.prop);
   try {
     const [bookings, units, settings] = await Promise.all([
       docs("bookings", ["data->>status=in.(confirmed,checked_in)", "data->>checkIn=lte." + date]),

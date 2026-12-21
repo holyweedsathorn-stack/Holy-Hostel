@@ -1,6 +1,6 @@
 /* POST /api/workos/walk-in
  * A guest checked in on Work OS by hand (not picked from the PMS arrivals list).
- * Body: { stayId, guestName, roomNumber, bedNumber, checkIn, checkOut, bookingSource,
+ * Body: { stayId, prop ("sathorn" | "s22", default sathorn), guestName, roomNumber, bedNumber, checkIn, checkOut, bookingSource,
  *         paymentMethod, amountThb, otaRef, notes, staffName }
  * Needs "Authorization: Bearer <WORKOS_API_SECRET>".
  *
@@ -16,7 +16,7 @@
 const crypto = require("crypto");
 const {
   authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween,
-  bookingProp, closedMonthsHit, shape, unitRate, unitLabel, matchUnit,
+  bookingProp, closedMonthsHit, shape, unitRate, unitLabel, matchUnit, propOf,
 } = require("./_shared");
 
 // Work OS booking source -> PMS channel
@@ -45,7 +45,7 @@ module.exports = async (req, res) => {
   if (nightsBetween(checkIn, checkOut) > MAX_NIGHTS) checkOut = addDays(checkIn, MAX_NIGHTS);
   const staff = str(body.staffName, 80);
   const otaRef = str(body.otaRef, 60);
-  const prop = "sathorn";
+  const prop = propOf(body.prop); // which hostel: room numbers repeat between them
   const now = new Date().toISOString();
 
   try {
