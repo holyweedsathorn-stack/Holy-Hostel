@@ -114,8 +114,13 @@ function shape(b, unitsById, settings, date) {
     balance: balanceOf(b),
     notes: b.notes || "",
     checkedInAt: b.checkedInAt || null, checkedOutAt: b.checkedOutAt || null,
+    prop: bookingProp(b, unitsById),
   };
 }
+
+// The hostels Work OS can name ("sathorn", "s22"). Anything else, or nothing (an older Work OS), is Sathorn.
+const PROPS = ["sathorn", "s22"];
+const propOf = v => (PROPS.includes(v) ? v : "sathorn");
 
 // a unit's price for this many guests (unitRate in index.html)
 function unitRate(u, guests) {
@@ -143,5 +148,5 @@ function matchUnit(units, prop, roomNumber, bedNumber) {
 
 module.exports = {
   authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween, LIVE, balanceOf, bookingProp,
-  closedMonthsHit, monthsOf, shape, unitRate, unitLabel, unitProp, matchUnit,
+  closedMonthsHit, monthsOf, shape, unitRate, unitLabel, unitProp, matchUnit, PROPS, propOf,
 };
