@@ -619,6 +619,17 @@ function folio(b){
   const total = room+extras+disc;
   return {n,room,extras,disc,fee,realDisc:disc+fee,total,paid,pending,balance:Math.round((total-paid)*100)/100};
 }
+// "Awaiting collection": the guest is in house or has checked out, and nothing has been collected on the booking yet.
+// Upcoming, cancelled, voided and no-show bookings never count, and neither does a booking with a collected payment
+// (the amount collected is the final total). Returns [{p,b}]: the expected payments or, when none was recorded, the
+// balance owed. Empty when the booking isn't awaiting collection.
+function awaitingOf(b){
+  if(b.status!=="checked_in"&&b.status!=="checked_out") return [];
+  if((b.payments||[]).some(isIncome)) return [];
+  const pend=pendingOf(b); if(pend.length) return pend.map(p=>({p,b}));
+  const bal=folio(b).balance;
+  return bal>0.004?[{p:{amount:bal,date:b.checkOut,note:"no payment recorded",status:"pending"},b}]:[];
+}
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true,2600); }
 function ask(html,yes="Confirm",danger=false){
   return new Promise(res=>{
@@ -759,7 +770,7 @@ function vPeriod(m,r){
   const ent=[]; for(const b of PB) for(const p of b.payments||[]) if(p.date>=from&&p.date<end&&isIncome(p)) ent.push({p,b});
   resolveNames(ent.map(e=>e.p.collectedBy||e.p.by));
   const pb=payBreak(ent.map(e=>e.p)), total=pb.desk+pb.ota+pb.other;
-  const pend=L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(pendingOf), pendT=pend.reduce((t,p)=>t+(+p.amount||0),0);
+  const pend=L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(awaitingOf), pendT=pend.reduce((t,e)=>t+(+e.p.amount||0),0);
   const days=[]; for(let d=from; d<=to; d=addDays(d,1)) days.push(d);
   const KEYS=DESK.concat(pb.ota?["ota"]:[]).concat(pb.other?["other"]:[]);
   const multi=from!==to, word=m==="custom"?(multi?"these dates":"this day"):m==="day"?"this day":m==="week"?"this week":"this month";
@@ -784,7 +795,7 @@ function vPeriod(m,r){
     ${kxCard("pend",`<span class="label">Awaiting collection</span><span class="v ${pendT>0?"due":""}">${money(pendT)}</span><span class="s">${pend.length} not yet collected · stays ${word}</span>`,"See who")}
   </section>
   ${S.kxOpen.has("ota")?otaDetail(ent.filter(e=>payKey(e.p)==="ota"),"per:"+m,word,multi):""}
-  ${S.kxOpen.has("pend")?pendDetail(L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(b=>pendingOf(b).map(p=>({p,b}))),`stays ${word}`):""}
+  ${S.kxOpen.has("pend")?pendDetail(pend,`in house or checked out · stays ${word}`):""}
   <section class="panel"><div class="panel-h"><h3>Collected ${word}</h3><span class="muted">Total <b class="num">${money(total)}</b></span></div>
     <div class="paygrid">${KEYS.map(k=>`<div class="paycell pm-${k}"><span class="label">${payLabel(k)}</span><span class="v">${money(pb[k])}</span><span class="s">${pb.n[k]} payment${pb.n[k]===1?"":"s"}</span></div>`).join("")}</div>
     ${payAccordion(ent,"per:"+m,multi,KEYS)}</section>
@@ -884,14 +895,14 @@ function collectedToday(){
   const T=S.today, list=[];
   for(const b of propBookings()) for(const p of b.payments||[]) if(p.date===T) list.push(p);
   const pb=payBreak(list);
-  const pendE=propBookings().filter(b=>LIVE(b.status)).flatMap(b=>pendingOf(b).map(p=>({p,b}))), pendT=pendE.reduce((s,e)=>s+(+e.p.amount||0),0);
+  const pendE=propBookings().flatMap(awaitingOf), pendT=pendE.reduce((s,e)=>s+(+e.p.amount||0),0);
   const tg=(k,label)=>`<button class="btn small" data-act="kx" data-k="${k}" aria-expanded="${S.kxOpen.has(k)?"true":"false"}">${label} <span aria-hidden="true">${S.kxOpen.has(k)?"▴":"▾"}</span></button>`;
   const otaE=[]; for(const b of propBookings()) for(const p of b.payments||[]) if(p.date===T&&isIncome(p)&&payKey(p)==="ota") otaE.push({p,b});
   return `<section class="panel"><div class="panel-h"><h3>Collected today</h3><span class="muted">Desk total <b class="num">${money(pb.desk)}</b>${pb.ota?` · ${tg("ota",`OTA prepaid ${money(pb.ota)}`)}`:""}${pendT?` · ${tg("pend",`${pendE.length} awaiting collection · ${money(pendT)}`)}`:""}</span></div>
     <div class="paygrid">${DESK.map(k=>`<div class="paycell pm-${k}"><span class="label">${payLabel(k)}</span><span class="v">${money(pb[k])}</span><span class="s">${pb.n[k]} payment${pb.n[k]===1?"":"s"}</span></div>`).join("")}</div>
     ${(()=>{const ent=[];for(const b of propBookings()) for(const p of b.payments||[]) if(p.date===T&&p.status!=="pending"&&(isIncome(p)||p.voided)) ent.push({p,b}); resolveNames(ent.map(e=>e.p.collectedBy||e.p.by)); return payAccordion(ent,"today",false);})()}</section>
   ${pb.ota&&S.kxOpen.has("ota")?otaDetail(otaE,"today","today",false):""}
-  ${pendT&&S.kxOpen.has("pend")?pendDetail(pendE,"all open stays"):""}`;
+  ${pendT&&S.kxOpen.has("pend")?pendDetail(pendE,"in house or checked out, any date"):""}`;
 }
 function rowHtml(b,kind){
   const u=unitById(b.unitId), f=folio(b);
@@ -1033,7 +1044,7 @@ function jpgSafeColors(root){
    income by payment type, channels, room types and a day-by-day table, built from the same figures as Reports. */
 function periodReportHtml(m,r){
   const {from,to}=r, end=addDays(to,1), PB=propBookings(), R=computeReport(PB,from,to), L=PB.filter(b=>LIVE(b.status));
-  const pend=L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(pendingOf), pendT=pend.reduce((t,p)=>t+(+p.amount||0),0);
+  const pend=L.filter(b=>b.checkIn<end&&b.checkOut>from).flatMap(awaitingOf), pendT=pend.reduce((t,e)=>t+(+e.p.amount||0),0);
   const pb=R.pay, collected=pb.desk+pb.ota+pb.other, net=R.roomRev+R.extras-R.discounts-R.comm;
   const kind=m==="month"?"Monthly report":m==="week"?"Weekly report":from!==to?"Report":"Daily report";
   const title=m==="custom"&&from!==to?`${fd(from)} – ${fd(to)}`:m==="month"?monthName(from.slice(0,7)):m==="week"?`${fd(from,{day:"numeric",month:"short"})} – ${fd(to,{day:"numeric",month:"short",year:"numeric"})}`:fd(from,{weekday:"long",day:"numeric",month:"long",year:"numeric"});
@@ -1165,7 +1176,7 @@ function vBookings(){
   if(fs==="upcoming") rows=rows.filter(b=>b.status==="confirmed"&&b.checkOut>=T);
   else if(fs==="checked_in"||fs==="checked_out") rows=rows.filter(b=>b.status===fs);
   else if(fs==="cancelled") rows=rows.filter(b=>isCancel(b.status)||b.status==="no_show");
-  else if(fs==="pending") rows=rows.filter(b=>pendingOf(b).length);
+  else if(fs==="pending") rows=rows.filter(b=>awaitingOf(b).length);
   else if(fs==="last_import"){ const ids=new Set(lastImp?(lastImp.items||[]).filter(it=>!it.undone).map(it=>it.id):[]); rows=rows.filter(b=>ids.has(b.id)); }
   // Period: a booking is shown when its stay touches the period (arrival day to departure day, both included).
   const per=S.bkPer||"any", pr=bkRange();
