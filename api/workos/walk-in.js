@@ -1,8 +1,10 @@
 /* POST /api/workos/walk-in
  * A guest checked in on Work OS by hand (not picked from the PMS arrivals list).
- * Body: { stayId, prop ("sathorn" | "s22", default sathorn), guestName, roomNumber, bedNumber, checkIn, checkOut, bookingSource,
+ * Body: { stayId, prop ("sathorn" | "s22", default sathorn), guestName, guests, roomNumber, bedNumber, checkIn, checkOut, bookingSource,
  *         paymentMethod, amountThb, otaRef, notes, staffName }
  * Needs "Authorization: Bearer <WORKOS_API_SECRET>".
+ *
+ * A dorm check-in takes one bed per guest (guests, default 1) in that dorm, starting with the bed staff picked.
  *
  * - If exactly one PMS booking is already waiting for this guest (same OTA booking number, or same
  *   name arriving now), that booking is checked in instead of making a second one. A same-name booking
@@ -16,7 +18,7 @@
 const crypto = require("crypto");
 const {
   authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween,
-  bookingProp, closedMonthsHit, shape, unitRate, unitLabel, matchUnit, propOf, bedsOf,
+  bookingProp, closedMonthsHit, shape, unitRate, unitLabel, matchUnit, propOf, holdEnd, conflictsFor, bookingsBetween, freeBedsInGroup, planCheckIn, notEnough, guestCount,
 } = require("./_shared");
 
 // Work OS booking source -> PMS channel
@@ -29,9 +31,6 @@ const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const norm = s => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
 const fd = s => new Date(s + "T00:00:00Z").toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
 const baht = n => "฿" + (Math.round(n * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-// a room is only free early once staff press Check out
-const stillIn = b => (b.status === "checked_in" ? "They are still in house: if they have left, check them out first. " : "");
 
 module.exports = async (req, res) => {
   if (req.method !== "POST") return send(res, 405, { ok: false, code: "method_not_allowed" });
@@ -49,6 +48,7 @@ module.exports = async (req, res) => {
   const staff = str(body.staffName, 80);
   const otaRef = str(body.otaRef, 60);
   const prop = propOf(body.prop); // which hostel: room numbers repeat between them
+  const guests = guestCount(body.guests);
   const now = new Date().toISOString();
 
   try {
@@ -81,13 +81,17 @@ module.exports = async (req, res) => {
     }
     if (match.length === 1) {
       const b = match[0];
+      let beds = {};
       if (b.status === "confirmed") {
         const closed = closedMonthsHit(b, unitsById, settings);
         if (closed.length) return send(res, 409, { ok: false, code: "month_closed", message: "This stay is in a closed month (" + closed.join(", ") + "). The owner has to do this in the PMS." });
+        const plan = planCheckIn(b, units, await bookingsBetween(b.checkIn, b.checkOut), { guests, roomNumber: body.roomNumber, bedNumber: body.bedNumber });
+        if (plan.code) return send(res, 409, { ok: false, code: plan.code, message: plan.message });
+        beds = plan.patch;
         const r = await sb("rpc/workos_set_booking_status", { method: "POST", body: JSON.stringify({ p_id: b.id, p_action: "check_in", p_staff: staff }) });
         if (r.result !== "ok" && r.result !== "already") return send(res, 409, { ok: false, code: "wrong_status", message: "That PMS booking can't be checked in right now." });
       }
-      await sb("rpc/doc_merge", { method: "POST", body: JSON.stringify({ p_collection: "bookings", p_id: b.id, p_patch: { workosStayId: stayId } }) });
+      await sb("rpc/doc_merge", { method: "POST", body: JSON.stringify({ p_collection: "bookings", p_id: b.id, p_patch: Object.assign({ workosStayId: stayId }, beds) }) });
       const fresh = await doc("bookings", b.id);
       return send(res, 200, { ok: true, linked: true, booking: out(fresh || b) });
     }
@@ -101,12 +105,17 @@ module.exports = async (req, res) => {
         : `No PMS room matches ${place}. Add the booking in the PMS.` });
     }
     const u = m.unit;
-    // the database function below only compares each booking's first bed, so check the extra ones here
-    const held = open.find(b => bedsOf(b).slice(1).includes(u.id) && b.checkIn < checkOut);
-    if (held) return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${held.guestName || "another guest"} (${fd(held.checkIn)} → ${fd(held.checkOut)}) in the PMS. ${stillIn(held)}Pick another room or bed.` });
+    const around = await bookingsBetween(checkIn, checkOut);
+    const taken = c => send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${c.guestName || "another guest"} (${fd(c.checkIn)} → ${fd(holdEnd(c))}) in the PMS. ${c.status === "checked_in" ? "If they have left, check them out first, or pick" : "Pick"} another room or bed.` });
+    const held = conflictsFor(around, u.id, checkIn, checkOut)[0];
+    if (held) return taken(held);
+    const need = u.type === "dorm" ? guests || 1 : 1; // one bed per guest
+    const free = need > 1 ? freeBedsInGroup(units, u, around, checkIn, checkOut) : [u];
+    if (free.length < need) return send(res, 409, { ok: false, code: "not_enough_beds", message: notEnough(need, free.length, u, checkOut) });
+    const extraUnits = free.slice(1, need).map(x => x.id);
     const nights = nightsBetween(checkIn, checkOut);
     const amount = Math.round(Math.max(0, +body.amountThb || 0) * 100) / 100;
-    const rate = amount > 0 ? Math.round(amount / nights * 100) / 100 : unitRate(u, 1);
+    const rate = amount > 0 ? Math.round(amount / nights * 100) / 100 : u.type === "dorm" ? unitRate(u, 1) * need : unitRate(u, guests || 1); // the price is for the whole booking
     const draft = { checkIn, checkOut, unitId: u.id, prop };
     const closed = closedMonthsHit(draft, unitsById, settings);
     if (closed.length) return send(res, 409, { ok: false, code: "month_closed", message: "These dates are in a closed month (" + closed.join(", ") + "). The owner has to add this booking in the PMS." });
@@ -133,8 +142,8 @@ module.exports = async (req, res) => {
       .concat(payments.map(p => ({ at: now, by: null, action: `Expected payment ${baht(p.amount)} by ${p.method} (not collected yet)` })));
     const booking = {
       guestName: str(body.guestName, 200) || "Walk-in guest", phone: "", email: "", nationality: "", idNumber: "",
-      checkIn, checkOut, guests: 1, rate, channel: CHANNEL[body.bookingSource] || "walkin", otaRef, notes: str(body.notes, 1000),
-      unitId: u.id, prop, status: "checked_in", ref: id.slice(-6).toUpperCase(), groupId: null,
+      checkIn, checkOut, guests: guests || 1, rate, channel: CHANNEL[body.bookingSource] || "walkin", otaRef, notes: str(body.notes, 1000),
+      unitId: u.id, ...(extraUnits.length ? { extraUnits } : {}), prop, status: "checked_in", ref: id.slice(-6).toUpperCase(), groupId: null,
       charges: [], payments, createdAt: now, createdBy: null, checkedInAt: now,
       history, updatedAt: now, updatedBy: null, source: "workos", workosStayId: stayId,
     };
@@ -142,10 +151,7 @@ module.exports = async (req, res) => {
     const r = await sb("rpc/workos_create_walk_in", { method: "POST", body: JSON.stringify({ p_id: id, p_doc: booking }) });
     if (r.result === "ok") return send(res, 200, { ok: true, created: true, booking: out(Object.assign({ id }, r.booking)) });
     if (r.result === "already") return send(res, 200, { ok: true, already: true, booking: out(Object.assign({ id }, r.booking)) });
-    if (r.result === "room_taken") {
-      const c = r.clash || {};
-      return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${c.guestName || "another guest"} (${fd(c.checkIn)} → ${fd(c.checkOut)}) in the PMS. ${stillIn(c)}Pick another room or bed.` });
-    }
+    if (r.result === "room_taken") return taken(r.clash || {});
     return send(res, 502, { ok: false, code: "pms_error", message: "Couldn't add the booking to the PMS right now." });
   } catch (e) {
     console.error("[workos/walk-in]", e);

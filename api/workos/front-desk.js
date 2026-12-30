@@ -2,7 +2,7 @@
  * Today's arrivals and in-house guests for the Work OS check-in screen.
  * Same lists as the PMS "Today" screen (vTodayLive in index.html). Needs "Authorization: Bearer <WORKOS_API_SECRET>". */
 "use strict";
-const { authorize, send, docs, doc, todayBkk, validDate, bookingProp, shape, propOf } = require("./_shared");
+const { authorize, send, docs, doc, todayBkk, validDate, bookingProp, shape, propOf, bedsNeeded } = require("./_shared");
 
 module.exports = async (req, res) => {
   if (req.method !== "GET") return send(res, 405, { ok: false, code: "method_not_allowed" });
@@ -22,7 +22,8 @@ module.exports = async (req, res) => {
     send(res, 200, {
       ok: true, date, prop,
       // not yet checked in: arriving today, plus late arrivals whose stay hasn't ended
-      arrivals: mine.filter(b => b.status === "confirmed" && (b.checkIn === date || b.checkOut > date)).sort(byIn).map(out),
+      arrivals: mine.filter(b => b.status === "confirmed" && (b.checkIn === date || b.checkOut > date)).sort(byIn)
+        .map(b => Object.assign(out(b), { bedsNeeded: bedsNeeded(b, bookings) })),
       inHouse: mine.filter(b => b.status === "checked_in").sort(byIn).map(out),
       checkedInToday: mine.filter(b => b.status === "checked_in" && b.checkIn === date).sort(byIn).map(out),
     });

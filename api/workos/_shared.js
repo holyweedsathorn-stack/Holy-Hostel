@@ -89,12 +89,66 @@ function balanceOf(b) {
 }
 // every bed a booking holds: unitId, plus extraUnits when a dorm booking has one bed per guest (bedsOf in index.html)
 const bedsOf = b => [...new Set([b.unitId].concat(b.extraUnits || []).filter(Boolean))];
-// the date a booking's room/beds are free from: its check-out date, or the day Check out was pressed if earlier (holdEnd in index.html)
+// the date a booking stops holding its room or bed: check-out, or the day staff pressed Check out if the guest left early (holdEnd in index.html)
 function holdEnd(b) {
-  if (b.status !== "checked_out" || !b.checkedOutAt || isNaN(new Date(b.checkedOutAt))) return b.checkOut;
-  const d = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date(b.checkedOutAt));
-  return d < b.checkOut ? (d > b.checkIn ? d : b.checkIn) : b.checkOut;
+  if (b.status !== "checked_out" || !b.checkedOutAt) return b.checkOut;
+  const t = Date.parse(b.checkedOutAt); if (!t) return b.checkOut;
+  const left = new Date(t + 7 * 36e5).toISOString().slice(0, 10); // Bangkok date
+  return left >= b.checkOut ? b.checkOut : left < b.checkIn ? b.checkIn : left;
 }
+// bookings holding this unit on any of these nights (conflictsFor in index.html)
+function conflictsFor(bookings, unitId, checkIn, checkOut, exceptId) {
+  if (checkOut <= checkIn) return [];
+  return bookings.filter(b => {
+    if (b.id === exceptId || !LIVE(b.status) || !bedsOf(b).includes(unitId)) return false;
+    const till = holdEnd(b);
+    return till > b.checkIn && b.checkIn < checkOut && checkIn < till;
+  });
+}
+// every booking that could hold a bed in these nights
+const bookingsBetween = (checkIn, checkOut) => docs("bookings", ["data->>checkOut=gt." + checkIn, "data->>checkIn=lt." + checkOut]);
+// how many beds a dorm booking needs: one per guest; a group booked bed by bed shares its guests (dormCheckin in index.html)
+function bedsNeeded(b, bookings) {
+  const mates = b.groupId ? bookings.filter(x => x.groupId === b.groupId && LIVE(x.status)).length : 1;
+  return Math.max(1, bedsOf(b).length, Math.ceil((+b.guests || 1) / Math.max(1, mates)));
+}
+// One free bed per guest, all in the same dorm as `first`: that bed, then beds the booking already holds, then the others (freeBedsInGroup in index.html).
+function freeBedsInGroup(units, first, bookings, checkIn, checkOut, exceptId, held) {
+  const has = u => ((held || []).includes(u.id) ? 0 : 1);
+  const beds = units.filter(u => u.type === "dorm" && u.active !== false && unitProp(u) === unitProp(first) && (u.group || "") === (first.group || "") && u.id !== first.id)
+    .sort((a, b) => has(a) - has(b) || (a.order || 0) - (b.order || 0) || unitLabel(a).localeCompare(unitLabel(b), undefined, { numeric: true }));
+  return [first].concat(beds).filter(u => !conflictsFor(bookings, u.id, checkIn, checkOut, exceptId).length);
+}
+const dmyShort = s => new Date(s + "T00:00:00Z").toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
+/* The room or beds for checking in booking b from Work OS. A dorm booking gets one bed per guest in one dorm,
+ * starting with the bed staff picked; a private room only has to be empty (nobody still in house in it).
+ * Returns { patch } to save with the check-in, or { code, message } when it can't go ahead. */
+function planCheckIn(b, units, bookings, opts) {
+  const own = units.find(u => u.id === b.unitId), prop = own ? unitProp(own) : b.prop || "sathorn";
+  if (own && own.type !== "dorm") {
+    const still = conflictsFor(bookings, own.id, b.checkIn, b.checkOut, b.id).find(x => x.status === "checked_in");
+    return still
+      ? { code: "room_taken", message: `${still.guestName || "Another guest"} is still checked in to ${unitLabel(own)} until ${dmyShort(still.checkOut)}. If they have left, check them out first.` }
+      : { patch: {} };
+  }
+  const m = opts.roomNumber ? matchUnit(units, prop, opts.roomNumber, opts.bedNumber) : {};
+  const picked = m.unit && m.unit.type === "dorm" ? m.unit : null, first = picked || own;
+  if (!first) return { patch: {} };
+  if (picked && (!own || picked.id !== own.id)) {
+    const c = conflictsFor(bookings, picked.id, b.checkIn, b.checkOut, b.id)[0];
+    if (c) return { code: "room_taken", message: `${unitLabel(picked)} is taken by ${c.guestName || "another guest"} (${dmyShort(c.checkIn)} → ${dmyShort(holdEnd(c))}). Pick another bed, or check that guest out first if they have left.` };
+  }
+  const need = opts.guests || bedsNeeded(b, bookings);
+  const free = freeBedsInGroup(units, first, bookings, b.checkIn, b.checkOut, b.id, b.extraUnits);
+  if (free.length < need) return { code: "not_enough_beds", message: notEnough(need, free.length, first, b.checkOut) };
+  const beds = free.slice(0, need), patch = { unitId: beds[0].id };
+  if (opts.guests) patch.guests = need;
+  if (need > 1 || bedsOf(b).length > 1) patch.extraUnits = need > 1 ? beds.slice(1).map(u => u.id) : null;
+  return { patch };
+}
+const notEnough = (need, free, u, checkOut) =>
+  `Not enough beds: ${need} guest${need === 1 ? "" : "s"}, ${free} free bed${free === 1 ? "" : "s"} in ${u.group || "this dorm"} until ${dmyShort(checkOut)}. If someone has left early, check them out first.`;
+const guestCount = v => (Number.isInteger(+v) && +v >= 1 && +v <= 50 ? +v : 0); // 0: not sent
 const unitProp = u => (u && u.prop) || "sathorn";
 const bookingProp = (b, unitsById) => b.prop || unitProp(unitsById[b.unitId]);
 function monthsOf(ci, co) { const out = []; if (!validDate(ci) || !validDate(co)) return out; for (let ym = ci.slice(0, 7); ym <= addDays(co, -1).slice(0, 7); ym = ymAdd(ym, 1)) out.push(ym); return out; }
@@ -119,6 +173,8 @@ function shape(b, unitsById, settings, date) {
     channel: b.channel || "", channelLabel: labels[b.channel] || b.channel || "", otaRef: b.otaRef || "",
     unit: u ? { id: u.id, label: u.group ? u.group + " · " + u.name : u.name, type: u.type || "", group: u.group || "", name: u.name || "" }
             : { id: b.unitId || "", label: "Unassigned", type: "", group: "", name: "" },
+    // every bed the booking holds (a dorm booking has one per guest), `unit` first
+    beds: bedsOf(b).map(id => unitsById[id]).filter(Boolean).map(x => ({ id: x.id, group: x.group || "", name: x.name || "" })),
     balance: balanceOf(b),
     notes: b.notes || "",
     checkedInAt: b.checkedInAt || null, checkedOutAt: b.checkedOutAt || null,
@@ -155,6 +211,7 @@ function matchUnit(units, prop, roomNumber, bedNumber) {
 }
 
 module.exports = {
-  authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween, LIVE, balanceOf, bookingProp, bedsOf, holdEnd,
+  authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween, LIVE, balanceOf, bookingProp, bedsOf,
+  holdEnd, conflictsFor, bookingsBetween, bedsNeeded, freeBedsInGroup, planCheckIn, notEnough, guestCount,
   closedMonthsHit, monthsOf, shape, unitRate, unitLabel, unitProp, matchUnit, PROPS, propOf,
 };
