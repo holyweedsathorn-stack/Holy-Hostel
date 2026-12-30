@@ -643,10 +643,19 @@ function ask(html,yes="Confirm",danger=false){
     d.showModal();
   });
 }
-function overlaps(a,b){ return a.checkIn < b.checkOut && b.checkIn < a.checkOut; }
+// The date a booking's room/beds are free from: its check-out date, or the day staff pressed Check out if that was earlier.
+// Only pressing Check out frees a room early. The booked dates and the price on the booking never change because of it.
+function holdEnd(b){ if(b.status!=="checked_out"||!b.checkedOutAt) return b.checkOut; const d=bkkDate(b.checkedOutAt); return d&&d<b.checkOut?(d>b.checkIn?d:b.checkIn):b.checkOut; }
+const leftEarly=b=>holdEnd(b)<b.checkOut;
+const holdsIn=(b,from,end)=>b.checkIn<end&&holdEnd(b)>from&&holdEnd(b)>b.checkIn; // holds its room on any night from "from" up to (not including) "end"
 function conflictsFor(unitId,checkIn,checkOut,exceptId){
-  return S.bookings.filter(b=>b.id!==exceptId && holdsUnit(b,unitId) && LIVE(b.status) && overlaps(b,{checkIn,checkOut}));
+  if(!(checkIn<checkOut)) return [];
+  return S.bookings.filter(b=>b.id!==exceptId && holdsUnit(b,unitId) && LIVE(b.status) && holdsIn(b,checkIn,checkOut));
 }
+// Who has the room, for clash messages. Someone in house has to be checked out before it's free.
+const heldBy=x=>`${esc(x.guestName||"another guest")} (${esc(fd(x.checkIn))}–${esc(fd(x.checkOut))}${x.status==="checked_in"?", still in house":""})`;
+const outFirst=l=>l.some(x=>x.status==="checked_in")?" If they have already left, press Check out on their booking first.":"";
+const tell=html=>ask(html,"OK");
 function hist(action){ return {at:nowIso(), by:S.uid||null, action}; }
 async function resolveNames(ids){
   ids=[...new Set(ids.filter(Boolean))]; if(!ids.length||!S.user) return;
@@ -937,22 +946,22 @@ function vCalendar(){
   const lw=innerWidth<=760?104:170, mainW=Math.min(($("#main")?.clientWidth)||innerWidth,1400)-(innerWidth<=760?24:32)-2;
   const dw = Math.max(D<=7?96:D<=14?60:38, Math.floor((mainW-lw)/D));
   const days=[...Array(D)].map((_,i)=>addDays(start,i));
-  const L=propBookings().filter(b=>LIVE(b.status)&&b.checkIn<end&&b.checkOut>start);
+  const L=propBookings().filter(b=>LIVE(b.status)&&holdsIn(b,start,end));
   const units=sortedUnits();
   const groups=[]; for(const u of units){ const key=u.type==="dorm"?"dorm:"+(u.group||"Dorm"):u.type; let g=groups.find(x=>x.key===key); if(!g){g={key,label:u.type==="dorm"?(u.group||"Dorm"):TYPES[u.type]+(u.type==="private"?"s":""),units:[]};groups.push(g);} g.units.push(u); }
   const dayCls=d=>(d===S.today?" td":(dow(d)===0||dow(d)===6?" wk":""));
   const head=`<div class="t-row t-head"><div class="t-lab"><span class="label">Unit</span></div><div class="t-track">${days.map(d=>`<div class="t-day${dayCls(d)}"><span class="dw">${esc(fd(d,{weekday:"short",day:undefined,month:undefined}).slice(0,3))}</span><span class="dn">${d.slice(8)}</span></div>`).join("")}</div></div>`;
   let body="";
   for(const g of groups){
-    const tonightSold=g.units.filter(u=>L.some(b=>holdsUnit(b,u.id)&&b.checkIn<=S.today&&b.checkOut>S.today)).length;
+    const tonightSold=g.units.filter(u=>L.some(b=>holdsUnit(b,u.id)&&holdsIn(b,S.today,addDays(S.today,1)))).length;
     body+=`<div class="t-group">${esc(g.label)} <span class="occ">${tonightSold}/${g.units.length} tonight</span></div>`;
     for(const u of g.units){
       const bs=L.filter(b=>holdsUnit(b,u.id));
       const cells=days.map(d=>`<button class="t-cell${dayCls(d)}" ${S.canWrite?`data-act="new-at" data-unit="${u.id}" data-date="${d}"`:"disabled"} aria-label="New booking ${esc(unitLabel(u))} ${d}"></button>`).join("");
       const bars=bs.map(b=>{
-        const s=Math.max(0,nightsBetween(start,b.checkIn)), e=Math.min(D,nightsBetween(start,b.checkOut)); const l=e-s; if(l<=0) return "";
+        const s=Math.max(0,nightsBetween(start,b.checkIn)), e=Math.min(D,nightsBetween(start,holdEnd(b))); const l=e-s; if(l<=0) return "";
         const f=folio(b);
-        return `<button class="tb st-${b.status}${pendingOf(b).length?" uncol":""}${b.checkIn<start?" clipL":""}${b.id===S.calHi?" hi":""}" data-bid="${b.id}" style="--s:${s};--l:${l}" data-act="open" data-id="${b.id}" title="${esc(b.guestName)} · ${esc(fd(b.checkIn))}–${esc(fd(b.checkOut))} · ${esc(chanLabel(b.channel))}${f.balance>0?" · "+money(f.balance)+" due":""}">${f.balance>0?'<i class="dot" aria-label="balance due"></i>':""}<span>${esc(b.guestName||"Guest")}</span></button>`;
+        return `<button class="tb st-${b.status}${pendingOf(b).length?" uncol":""}${b.checkIn<start?" clipL":""}${b.id===S.calHi?" hi":""}" data-bid="${b.id}" style="--s:${s};--l:${l}" data-act="open" data-id="${b.id}" title="${esc(b.guestName)} · ${esc(fd(b.checkIn))}–${esc(fd(b.checkOut))}${leftEarly(b)?" · left early "+esc(fd(holdEnd(b))):""} · ${esc(chanLabel(b.channel))}${f.balance>0?" · "+money(f.balance)+" due":""}">${f.balance>0?'<i class="dot" aria-label="balance due"></i>':""}<span>${esc(b.guestName||"Guest")}</span></button>`;
       }).join("");
       body+=`<div class="t-row"><div class="t-lab"><b>${esc(u.name)}</b><small>${esc(priceLine(u))}</small></div><div class="t-track">${cells}${bars}</div></div>`;
     }
@@ -994,6 +1003,7 @@ function calGo(id){
   const b=S.bookings.find(x=>x.id===id); if(!b) return;
   S.calResOpen=false;
   if(!LIVE(b.status)||!validDate(b.checkIn)){ toast(`${b.guestName||"This booking"} is ${STATUS[b.status]||b.status}, so it isn't on the calendar.`); render(); openBooking(id); return; }
+  if(holdEnd(b)<=b.checkIn&&leftEarly(b)){ toast(`${b.guestName||"This guest"} checked out the day they arrived, so the calendar has no night to show.`); render(); openBooking(id); return; }
   S.calStart=addDays(b.checkIn,-1); S.calHi=id; render();
   setTimeout(()=>{ const el=document.querySelector(`.tb[data-bid="${id}"]`); if(el) el.scrollIntoView({block:"center",inline:"center",behavior:"smooth"}); else toast("This booking has no room/bed on the calendar. Use Check to see why."); },40);
 }
@@ -1001,7 +1011,7 @@ function calGo(id){
 function calCheckRun(){
   const from=S.calStart, end=addDays(from,S.calDays), shown=new Set(sortedUnits().map(u=>u.id));
   const okDates=b=>validDate(b.checkIn)&&validDate(b.checkOut)&&b.checkOut>b.checkIn;
-  const inRange=b=>okDates(b)&&b.checkIn<end&&b.checkOut>from;
+  const inRange=b=>okDates(b)&&holdsIn(b,from,end); // same nights as the calendar bars: a guest who left early only counts up to then
   const PB=propBookings(), issues=[], add=(b,msg)=>issues.push({id:b.id,name:b.guestName||"Guest",ref:b.ref||b.id.slice(-6).toUpperCase(),msg});
   const listed=PB.filter(b=>LIVE(b.status)&&inRange(b));
   const drawn=listed.filter(b=>shown.has(b.unitId));
@@ -1017,7 +1027,7 @@ function calCheckRun(){
   }
   for(let i=0;i<drawn.length;i++) for(let j=i+1;j<drawn.length;j++){ const a=drawn[i], c=drawn[j];
     const same=bedsOf(a).find(id=>holdsUnit(c,id));
-    if(same&&a.checkIn<c.checkOut&&c.checkIn<a.checkOut) add(a,`Double-booked with ${c.guestName||"another guest"} (${c.ref||c.id.slice(-6).toUpperCase()}) on ${unitLabel(unitById(same))}. One bar hides the other.`); }
+    if(same&&a.checkIn<holdEnd(c)&&c.checkIn<holdEnd(a)) add(a,`Double-booked with ${c.guestName||"another guest"} (${c.ref||c.id.slice(-6).toUpperCase()}) on ${unitLabel(unitById(same))}. One bar hides the other.`); }
   return {from,to:addDays(end,-1),listed:listed.length,drawn:drawn.length,issues};
 }
 function calCheckPanel(R){
@@ -1065,8 +1075,8 @@ function periodReportHtml(m,r){
   const days=[]; for(let d=from; d<=to; d=addDays(d,1)) days.push(d);
   const colByDay=d=>R.plist.filter(p=>p.date===d).reduce((t,p)=>t+(+p.amount||0),0);
   const daily=from===to?"":sec("Day by day",tbl(`<thead><tr><th ${th}>Date</th><th ${thr}>Arrivals</th><th ${thr}>Departures</th><th ${thr}>Occupied</th><th ${thr}>Room revenue</th><th ${thr}>Collected</th></tr></thead>`,
-    days.map((d,i)=>`<tr${dow(d)===0||dow(d)===6?` style="background:${C.soft}"`:""}><td ${td}>${esc(fdw(d))}</td><td ${tdr}>${L.filter(b=>b.checkIn===d).length||"–"}</td><td ${tdr}>${L.filter(b=>b.checkOut===d).length||"–"}</td><td ${tdr}>${R.daily[i]} / ${R.units} <span style="color:${C.muted}">(${pct(R.daily[i],R.units)}%)</span></td><td ${tdr}>${money(R.dailyRev[i])}</td><td ${tdr}>${money(colByDay(d))}</td></tr>`).join(""),
-    `<tfoot><tr><td ${tf}>Total</td><td ${tfr}>${R.arrivals}</td><td ${tfr}>${L.filter(b=>b.checkOut>=from&&b.checkOut<end).length}</td><td ${tfr}>${R.sold} / ${R.avail} (${pct(R.sold,R.avail)}%)</td><td ${tfr}>${money(R.dailyRev.reduce((a,b)=>a+b,0))}</td><td ${tfr}>${money(collected)}</td></tr></tfoot>`));
+    days.map((d,i)=>`<tr${dow(d)===0||dow(d)===6?` style="background:${C.soft}"`:""}><td ${td}>${esc(fdw(d))}</td><td ${tdr}>${L.filter(b=>b.checkIn===d).length||"–"}</td><td ${tdr}>${L.filter(b=>holdEnd(b)===d).length||"–"}</td><td ${tdr}>${R.daily[i]} / ${R.units} <span style="color:${C.muted}">(${pct(R.daily[i],R.units)}%)</span></td><td ${tdr}>${money(R.dailyRev[i])}</td><td ${tdr}>${money(colByDay(d))}</td></tr>`).join(""),
+    `<tfoot><tr><td ${tf}>Total</td><td ${tfr}>${R.arrivals}</td><td ${tfr}>${L.filter(b=>holdEnd(b)>=from&&holdEnd(b)<end).length}</td><td ${tfr}>${R.sold} / ${R.avail} (${pct(R.sold,R.avail)}%)</td><td ${tfr}>${money(R.dailyRev.reduce((a,b)=>a+b,0))}</td><td ${tfr}>${money(collected)}</td></tr></tfoot>`));
   return `<div style="width:1200px;box-sizing:border-box;padding:36px 40px;background:${C.soft};color:${C.ink};font-family:${getComputedStyle(document.body).fontFamily};font-size:14px;line-height:1.45">
     <div style="display:flex;align-items:flex-end;justify-content:space-between;border-bottom:3px solid ${C.brand};padding-bottom:14px">
       <div><div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:${C.brand};font-weight:700">${esc(propName(S.prop))} · ${kind}</div><div style="font-size:30px;font-weight:700;margin-top:2px">${esc(title)}</div><div style="color:${C.muted};font-size:13px">${esc(dmy(from))} – ${esc(dmy(to))} · ${R.units} rooms/beds · ${R.days} night${R.days===1?"":"s"}</div></div>
@@ -1117,11 +1127,11 @@ async function downloadJpg(filename){
 function calStats(from,D){
   const to=addDays(from,D-1), end=addDays(to,1), PB=propBookings(), L=PB.filter(b=>LIVE(b.status));
   const R=computeReport(PB.filter(b=>b.checkIn<=to),from,to);
-  const arr=L.filter(b=>b.checkIn>=from&&b.checkIn<end), dep=L.filter(b=>b.checkOut>=from&&b.checkOut<end);
+  const arr=L.filter(b=>b.checkIn>=from&&b.checkIn<end), dep=L.filter(b=>holdEnd(b)>=from&&holdEnd(b)<end);
   const days=[]; for(let d=from; d<=to; d=addDays(d,1)) days.push(d);
   const open=S.calOpen||new Set();
   const who=(list,empty)=>list.length?list.map(b=>`<button class="dp-line" data-act="open" data-id="${b.id}" style="grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1.4fr)"><span class="dp-g"><b>${esc(b.guestName||"Guest")}</b></span><span class="dp-c"><span class="chan">${esc(chanLabel(b.channel))}</span></span><span class="muted" style="font-size:.84rem">${esc(bedsLabel(b))}</span></button>`).join(""):`<div class="muted dp-empty">${empty}</div>`;
-  const row=d=>{ const a=L.filter(b=>b.checkIn===d), o=L.filter(b=>b.checkOut===d), st=L.filter(b=>b.checkIn<=d&&b.checkOut>d), beds=st.reduce((n,b)=>n+(bedsOf(b).length||1),0), has=a.length||o.length||st.length, op=has&&open.has(d);
+  const row=d=>{ const a=L.filter(b=>b.checkIn===d), o=L.filter(b=>holdEnd(b)===d), st=L.filter(b=>b.checkIn<=d&&holdEnd(b)>d), beds=st.reduce((n,b)=>n+(bedsOf(b).length||1),0), has=a.length||o.length||st.length, op=has&&open.has(d);
     let h=`<tr class="${d===S.today?"td":""}${has?" day-has":""}${op?" day-open":""}" ${has?`data-act="cal-day" data-d="${d}"`:""}><td>${has?`<button class="day-tg" data-act="cal-day" data-d="${d}" aria-expanded="${op?"true":"false"}"><span class="chev" aria-hidden="true">›</span>${esc(fdw(d))}</button>`:`<span class="day-tg-pad">${esc(fdw(d))}</span>`}</td><td class="r num">${a.length||"—"}</td><td class="r num">${o.length||"—"}</td><td class="r num">${beds} <small class="muted">(${pct(beds,R.units)}%)</small></td></tr>`;
     if(op) h+=`<tr class="day-sub"><td colspan="4"><div class="daypay">
       ${a.length?`<div class="dp-h"><b>Arriving</b><span class="muted">${a.length}</span></div>${who(a,"")}`:""}
@@ -1441,8 +1451,8 @@ function hgGroupFor(room){ const m=hgRoomMap()[room]; return m==="skip"?"skip":(
 function hgPlan(parsed){
   const prop=parsed.prop, units=S.units.filter(u=>unitProp(u)===prop&&u.active!==false).sort((a,b)=>(a.order??0)-(b.order??0));
   const pool=g=>{ const us=units.filter(u=>u.type===g); return g==="dorm"?us.filter(u=>/401/.test(u.group||"")).concat(us.filter(u=>!/401/.test(u.group||""))):us; };
-  const taken=S.bookings.filter(b=>LIVE(b.status)).flatMap(b=>(b.unitId?bedsOf(b):[b.unitId]).map(unitId=>({id:b.id,unitId,checkIn:b.checkIn,checkOut:b.checkOut})));
-  const busy=(uid,ci,co,except)=>taken.some(t=>t.id!==except&&t.unitId===uid&&t.checkIn<co&&ci<t.checkOut);
+  const taken=S.bookings.filter(b=>LIVE(b.status)).flatMap(b=>(b.unitId?bedsOf(b):[b.unitId]).map(unitId=>({id:b.id,unitId,checkIn:b.checkIn,checkOut:holdEnd(b)})));
+  const busy=(uid,ci,co,except)=>taken.some(t=>t.id!==except&&t.unitId===uid&&t.checkIn<co&&ci<t.checkOut&&t.checkIn<t.checkOut);
   const items=[], seen=new Set();
   for(const r of parsed.rows.slice().sort((a,b)=>a.ci.localeCompare(b.ci))){
     const id="hg_"+r.no.replace(/[^A-Za-z0-9_-]/g,"").slice(0,60), g=hgGroupFor(r.room), ex=S.bookings.find(b=>b.id===id);
@@ -1458,9 +1468,9 @@ function hgPlan(parsed){
     if(cl.length) it.note=`In closed ${cl.map(monthName).join(", ")}`;
     if(!ex){ const dup=S.bookings.find(b=>!b.id.startsWith("hg_")&&!isCancel(b.status)&&b.checkIn===r.ci&&b.checkOut===r.co&&(b.channel===r.channel||!b.channel)&&hgKey(b.guestName)&&(hgKey(b.guestName).includes(hgKey(r.guest).slice(0,5))||hgKey(r.guest).includes(hgKey(b.guestName).slice(0,5))));
       if(dup){ it.action="dup"; it.note="Already in PMS (entered by hand)"; it.dupId=dup.id; items.push(it); continue; } }
-    let unit=ex&&unitById(ex.unitId)&&unitById(ex.unitId).type===g&&!busy(ex.unitId,r.ci,r.co,id)?unitById(ex.unitId):pool(g).find(u=>!busy(u.id,r.ci,r.co,id));
+    let unit=ex&&unitById(ex.unitId)&&unitById(ex.unitId).type===g&&(ex.status==="checked_out"||!busy(ex.unitId,r.ci,r.co,id))?unitById(ex.unitId):pool(g).find(u=>!busy(u.id,r.ci,r.co,id));
     it.over=!unit; if(!unit) unit=pool(g)[0]; it.unit=unit;
-    const idx=taken.findIndex(t=>t.id===id); const row={id,unitId:unit.id,checkIn:r.ci,checkOut:r.co}; if(idx>=0) taken[idx]=row; else taken.push(row);
+    const idx=taken.findIndex(t=>t.id===id); const row={id,unitId:unit.id,checkIn:r.ci,checkOut:ex?holdEnd(Object.assign({},ex,{checkIn:r.ci,checkOut:r.co})):r.co}; if(idx>=0) taken[idx]=row; else taken.push(row);
     it.total=r.total; it.n=n;
     if(ex){ const otaP=(ex.payments||[]).find(p=>String(p.id).startsWith("hg_")); const same=ex.checkIn===r.ci&&ex.checkOut===r.co&&ex.channel===r.channel&&Math.abs(folio(ex).room-r.total)<0.01&&ex.guestName===r.guest&&(!otaP||otaP.payoutId||Math.abs(+otaP.amount-(r.payout!=null?r.payout:r.total))<0.01)&&(((ex.charges||[]).find(c=>c.id==="ota_fee")||{}).src==="payout"&&!r.fee||Math.abs(-((ex.charges||[]).find(c=>c.id==="ota_fee")||{amount:0}).amount-(+r.fee||0))<0.01)&&ex.unitId===unit.id&&!isCancel(ex.status);
       it.action=same?"same":"update"; if(isCancel(ex.status)&&!same) it.note="Was cancelled in PMS; will be restored"; }
@@ -1669,7 +1679,7 @@ function renderDialogParts(){
     .concat((b.charges||[]).map(c=>`<tr${isDisc(c)?' class="disc-row"':""}><td>${c.id==="ota_fee"?'<span class="pill st-checked_out">OTA fee</span> ':isDisc(c)?'<span class="pill st-disc">Discount</span> ':""}${esc(c.id==="ota_fee"?String(c.desc||"").replace(/^Discount · /,""):c.desc)}</td><td class="muted">${esc(fd(c.date))}</td><td class="r num">${money(c.amount)}</td><td class="r">${ro?"":`<button class="btn small ghost" data-act="del-charge" data-cid="${c.id}" aria-label="Remove charge">✕</button>`}</td></tr>`));
   const pays=(b.payments||[]).map(p=>`<tr${p.voided?' class="voided"':isPending(p)?' class="pend"':""}><td><span class="pm-dot pm-${payKey(p)}"></span>${esc(payLabel(payKey(p))==="Other"?p.method:payLabel(payKey(p)))}${p.voided?` <span class="pill st-void" style="text-decoration:none">Cancelled</span>`:isPending(p)?` <span class="pill st-pending">Not collected</span>`:""}${p.note?` <small class="muted">· ${esc(p.note)}</small>`:""}</td><td class="muted">${isPending(p)?"—":esc(fd(p.date))}</td><td class="r num">${money(p.amount)}</td><td class="r">${ro?"":`${isPending(p)?`<button class="btn small primary" data-act="collect" data-id="${b.id}" data-pid="${p.id}">Collect</button> `:isIncome(p)?`<button class="btn small" data-act="uncollect" data-id="${b.id}" data-pid="${p.id}" title="Move back to awaiting collection">Uncollect</button> `:""}<button class="btn small ghost" data-act="del-pay" data-pid="${p.id}" aria-label="Remove payment">✕</button>`}</td></tr>`).join("");
   const presets=(S.settings.extras||[]).map((x,i)=>/^discount$/i.test(x.label)?"":`<button type="button" class="chip" data-act="preset" data-i="${i}">${esc(x.label)}${x.amount?" "+money(x.amount):""}</button>`).join("");
-  $("#dlg-folio").innerHTML=(isCancel(st)?`<div class="void-banner"><b>Cancelled</b> ${b.voidedAt?esc(dts(b.voidedAt)):""}${b.voidedBy?` by ${esc(S.names[b.voidedBy]||"staff")}`:""}${b.voidReason?` · Reason: ${esc(b.voidReason)}`:""}. Nothing on this booking counts as income.</div>`:"")+`
+  $("#dlg-folio").innerHTML=(LIVE(st)&&leftEarly(b)?`<p class="muted" style="margin:0 0 10px">Checked out early, ${esc(dts(b.checkedOutAt))}. ${esc(bedsLabel(b))} has been free since then. The booked dates and price are unchanged.</p>`:"")+(isCancel(st)?`<div class="void-banner"><b>Cancelled</b> ${b.voidedAt?esc(dts(b.voidedAt)):""}${b.voidedBy?` by ${esc(S.names[b.voidedBy]||"staff")}`:""}${b.voidReason?` · Reason: ${esc(b.voidReason)}`:""}. Nothing on this booking counts as income.</div>`:"")+`
    <section>
     <div class="section-t"><h3>Folio</h3><button class="btn small" data-act="invoice" ${S.dl?"":"hidden"}>Download invoice</button></div>
     <div class="panel"><div class="tbl-wrap"><table class="folio"><thead><tr><th>Charges</th><th>Date</th><th class="r">Amount</th><th></th></tr></thead><tbody>${lines.join("")}</tbody></table></div>
@@ -1731,8 +1741,10 @@ function freeBedsInGroup(u,ci,co,need,exceptId,held){
 function editBeds(b,d,u){
   if(!u||u.type!=="dorm") return {need:1,beds:[u]};
   const need=b.status==="checked_in"&&d.guests!==(+b.guests||1)?d.guests:Math.max(1,bedsOf(b).length);
-  return {need,beds:freeBedsInGroup(u,d.checkIn,d.checkOut,need,b.id,b.extraUnits)};
+  return {need,beds:freeBedsInGroup(u,d.checkIn,editEnd(b,d),need,b.id,b.extraUnits)};
 }
+// nights to check for clashes when editing: someone already checked out only needs the nights up to then
+const editEnd=(b,d)=>b?holdEnd(Object.assign({},b,{checkIn:d.checkIn,checkOut:d.checkOut})):d.checkOut;
 function formHints(){
   const box=$("#f-msg"); if(!box) return;
   const d=readForm(), o=S.open, u=unitById(d.unitId);
@@ -1743,7 +1755,7 @@ function formHints(){
     const n=nightsBetween(d.checkIn,d.checkOut);
     if(u){
       if(!o.id&&u.type==="dorm"&&d.beds>1){ const free=freeBedsInGroup(u,d.checkIn,d.checkOut,d.beds,null); if(free.length<d.beds) msgs.push(["err",`Only ${free.length} free bed${free.length===1?"":"s"} in ${esc(u.group||"this dorm")} for these nights.`]); else msgs.push(["ok",`Will book ${free.map(x=>esc(x.name)).join(", ")} · ${n} night${n===1?"":"s"} · ${money(n*d.rate*d.beds)} total.`]); }
-      else{ const c=conflictsFor(u.id,d.checkIn,d.checkOut,o.id); if(c.length) msgs.push(["err",`${esc(unitLabel(u))} is already booked by ${c.map(x=>esc(x.guestName)+" ("+esc(fd(x.checkIn))+"–"+esc(fd(x.checkOut))+")").join(", ")}.`]); else msgs.push(["ok",`${n} night${n===1?"":"s"} · ${money(n*d.rate)} room total.`]); }
+      else{ const c=conflictsFor(u.id,d.checkIn,editEnd(o.id&&S.bookings.find(x=>x.id===o.id),d),o.id); if(c.length) msgs.push(["err",`${esc(unitLabel(u))} is already booked by ${c.map(heldBy).join(", ")}.${outFirst(c)}`]); else msgs.push(["ok",`${n} night${n===1?"":"s"} · ${money(n*d.rate)} room total.`]); }
       if(!o.id&&u.type==="dorm"&&d.guests>d.beds) msgs.push(["warn",`${d.guests} guests but ${d.beds} bed${d.beds===1?"":"s"}. Raise “Beds to book” to give everyone a bed.`]);
       if(o.id&&u.type==="dorm"){ const b=S.bookings.find(x=>x.id===o.id), eb=b&&editBeds(b,d,u);
         if(eb&&eb.need>1&&!msgs.some(m=>m[0]==="err")) msgs.push(eb.beds.length<eb.need?["err",`${eb.need} beds needed but only ${eb.beds.length} free in ${esc(u.group||"this dorm")} for these nights.`]:["ok",`Holds ${eb.beds.map(x=>esc(x.name)).join(", ")} in ${esc(u.group||"this dorm")}. The price is for the whole booking.`]); }
@@ -1911,12 +1923,14 @@ async function dormCheckin(b,ci){
     <div class="grid-form"><label class="field"><span>Guests</span><input type="number" id="ci-guests" min="1" step="1" inputmode="numeric" value="${start}"></label>
     <label class="field"><span>Dorm</span><select id="ci-dorm">${dorms.map(g=>`<option value="${esc(g)}" ${g===(u.group||"")?"selected":""}>${esc(g||"Dorm")}</option>`).join("")}</select></label></div>
     <div id="ci-beds" style="margin-top:12px" aria-live="polite"></div>`,"Check in");
+  // guests still in house who hold beds in this dorm: one of them may have left without being checked out
+  const inh=g=>{ const l=[...new Set(sortedUnits().filter(x=>x.type==="dorm"&&(x.group||"")===g).flatMap(x=>conflictsFor(x.id,ci,b.checkOut,b.id)))].filter(x=>x.status==="checked_in"); return l.length?`<br><small>Still in house: ${l.map(x=>`${esc(x.guestName||"Guest")} (${esc(bedsLabel(x))})`).join(", ")}.${outFirst(l)}</small>`:""; };
   const yes=$("#ask-yes"), draw=()=>{
     n=parseInt($("#ci-guests").value)||0; const g=$("#ci-dorm").value, name=esc(g||"this dorm");
     const first=g===(u.group||"")?u:sortedUnits().find(x=>x.type==="dorm"&&(x.group||"")===g);
     const free=freeBedsInGroup(first,ci,b.checkOut,Infinity,b.id,b.extraUnits); beds=n>0?free.slice(0,n):[];
     yes.disabled=n<1||beds.length<n;
-    $("#ci-beds").innerHTML=n<1?`<div class="errbox">Enter the number of guests.</div>`:beds.length<n?`<div class="errbox">Not enough beds: ${n} guest${n===1?"":"s"}, ${free.length} free bed${free.length===1?"":"s"} in ${name} until ${esc(fd(b.checkOut))}.</div>`
+    $("#ci-beds").innerHTML=n<1?`<div class="errbox">Enter the number of guests.</div>`:beds.length<n?`<div class="errbox">Not enough beds: ${n} guest${n===1?"":"s"}, ${free.length} free bed${free.length===1?"":"s"} in ${name} until ${esc(fd(b.checkOut))}.${inh(g)}</div>`
       :`<div><b>${n} bed${n===1?"":"s"}:</b> ${beds.map(x=>esc(x.name)).join(", ")}</div><p class="muted" style="margin:.4em 0 0">${free.length-n} left free in ${name} for these nights.${n>1?" The price of the booking doesn't change.":""}</p>`; };
   draw(); $("#ci-guests").oninput=draw; $("#ci-dorm").onchange=draw;
   const ok=await answer; yes.disabled=false;
@@ -1931,16 +1945,19 @@ async function doStatus(id,kind){
     const isDorm=(unitById(b.unitId)||{}).type==="dorm";
     if(b.checkIn>S.today){ if(!await ask(`<p>${esc(b.guestName)} is booked from <b>${esc(fd(b.checkIn))}</b>. Check in early and move the arrival to today?</p>`,"Check in today")) return;
       if(isDorm){ const c=await dormCheckin(b,S.today); return c&&patchBooking(b,Object.assign({status:"checked_in",checkIn:S.today,checkedInAt:nowIso()},c.patch),"Checked in (early)"+c.note,"Checked in"); }
-      if(conflictsFor(b.unitId,S.today,b.checkOut,b.id).length){ toast("The unit is occupied tonight. Move the booking first."); return; }
+      const c=conflictsFor(b.unitId,S.today,b.checkOut,b.id); if(c.length){ await tell(`<p style="margin:0"><b>${esc(bedsLabel(b))}</b> is held by ${c.map(heldBy).join(", ")}.${outFirst(c)||" Move one of the bookings first."}</p>`); return; }
       return patchBooking(b,{status:"checked_in",checkIn:S.today,checkedInAt:nowIso()},"Checked in (early)","Checked in"); }
     if(isDorm){ const c=await dormCheckin(b,b.checkIn); return c&&patchBooking(b,Object.assign({status:"checked_in",checkedInAt:nowIso()},c.patch),"Checked in"+c.note,"Checked in"); }
+    const c=conflictsFor(b.unitId,b.checkIn,b.checkOut,b.id).filter(x=>x.status==="checked_in"); if(c.length){ await tell(`<p style="margin:0"><b>${esc(bedsLabel(b))}</b> is held by ${c.map(heldBy).join(", ")}.${outFirst(c)}</p>`); return; }
     return patchBooking(b,{status:"checked_in",checkedInAt:nowIso()},"Checked in","Checked in");
   }
   if(kind==="checkout"){
     if(f.balance>0&&!await ask(`<p><b>${esc(b.guestName)}</b> still owes <b class="due">${money(f.balance)}</b>.</p><p class="muted">Take payment first, or check out anyway and leave the balance open.</p>`,"Check out anyway",true)) return;
     const patch={status:"checked_out",checkedOutAt:nowIso()};
     let note="Checked out";
-    if(b.checkOut>S.today){ if(await ask(`<p>Departing early. Shorten the stay to end today (${esc(fd(S.today))})? This lowers the room charge.</p>`,"Shorten stay")){ patch.checkOut=S.today<=b.checkIn?addDays(b.checkIn,1):S.today; note="Checked out early"; } }
+    if(b.checkOut>S.today){
+      if(!await ask(`<p style="margin:0"><b>${esc(b.guestName||"Guest")}</b> is booked until <b>${esc(fdw(b.checkOut))}</b>. Check out now?</p><p class="muted" style="margin:.5em 0 0"><b>${esc(bedsLabel(b))}</b> becomes free right away, including tonight, so another guest can check in. The booked dates, price and payments stay as they are.</p>`,"Check out early")) return;
+      note=`Checked out early (booked until ${dmy(b.checkOut)}), ${bedsLabel(b)} freed`; }
     return patchBooking(b,patch,note,"Checked out");
   }
   if(kind==="noshow"){ if(!await ask(`<p>Mark <b>${esc(b.guestName)}</b> as a no-show? The room charge is removed and the unit is freed. Add a no-show fee as a charge if one applies.</p>`,"Mark no-show",true)) return; return patchBooking(b,{status:"no_show"},"Marked no-show","Marked no-show"); }
@@ -1952,9 +1969,11 @@ async function doStatus(id,kind){
     return patchBooking(b,Object.assign({status:"confirmed",checkedInAt:null},bedsOf(b).length>1?{extraUnits:null}:{}),"Check-in undone (back to confirmed)","Check-in undone");
   }
   if(kind==="reopen"){
-    if(b.status!=="checked_out"&&conflictsFor(b.unitId,b.checkIn,b.checkOut,b.id).length){ toast("Those dates are now taken on this unit. Move it first."); return; }
+    // needs every bed back for all its booked nights: after an early check-out someone else may have one by now
+    const c=[...new Set((b.unitId?bedsOf(b):[]).flatMap(id=>conflictsFor(id,b.checkIn,b.checkOut,b.id)))];
+    if(c.length){ await tell(`<p style="margin:0"><b>Can't reopen ${esc(b.guestName||"this booking")}.</b> ${esc(bedsLabel(b))} is now held by ${c.map(heldBy).join(", ")}.</p><p class="muted" style="margin:.5em 0 0">Move that guest to another room or bed first, or make a new booking for ${esc(b.guestName||"this guest")}.</p>`); return; }
     const to=b.status==="checked_out"?"checked_in":"confirmed";
-    return patchBooking(b,{status:to},"Reopened as "+STATUS[to].toLowerCase(),"Reopened");
+    return patchBooking(b,Object.assign({status:to},b.checkedOutAt?{checkedOutAt:null}:{}),"Reopened as "+STATUS[to].toLowerCase(),"Reopened");
   }
   if(kind==="void"){
     const inc=(b.payments||[]).filter(isIncome), pend=pendingOf(b);
@@ -2140,11 +2159,11 @@ function computeReport(bks,from,to){
     const s=b.checkIn>from?b.checkIn:from, e=b.checkOut<end?b.checkOut:end, n=nightsBetween(s,e); if(n<=0) continue;
     const u=unitById(b.unitId), r=n*(+b.rate||0), cp=sp.fee>0||(b.charges||[]).some(c=>c.id==="ota_fee")?0:chanRate(b.channel).rate;
     const dShare=sp.disc*n/N, fShare=sp.fee*n/N;
-    const bn=n*(bedsOf(b).length||1); // bed-nights: a booking holding 3 beds sells 3 a night, its price stays the booking's
+    const k=bedsOf(b).length||1, hE=holdEnd(b)<e?holdEnd(b):e, bn=Math.max(0,nightsBetween(s,hE))*k; // bed-nights: a booking holding 3 beds sells 3 a night, its price stays the booking's. After an early check-out the room is free again, so those nights don't count as sold here (the price still does)
     roomRev+=r; sold+=bn; comm+=r*cp/100+fShare; commA+=fShare; commE+=r*cp/100; discounts+=dShare;
     if(u&&byType[u.type]){ byType[u.type].sold+=bn; byType[u.type].rev+=r; }
     const ch=chans[b.channel]||(chans[b.channel]={stays:0,nights:0,rev:0,comm:0,commA:0,commE:0}); ch.stays++; ch.nights+=bn; ch.rev+=r; ch.comm+=r*cp/100+fShare; ch.commA+=fShare; ch.commE+=r*cp/100;
-    const off=nightsBetween(from,s), per=(+b.rate||0)-sp.disc/N; for(let i=0;i<n;i++){ daily[off+i]+=bn/n; dailyRev[off+i]+=per; }
+    const off=nightsBetween(from,s), per=(+b.rate||0)-sp.disc/N; for(let i=0;i<n;i++){ if(i*k<bn) daily[off+i]+=k; dailyRev[off+i]+=per; }
   }
   const avail=units.length*days;
   return {days,avail,sold,roomRev,extras,discounts,collected,comm,commA,commE,byType,chans,pay:payBreak(plist),plist,daily,dailyRev,units:units.length,cancels,noshows,voids,arrivals};
@@ -2889,11 +2908,12 @@ function cmMarkup(ch){ const c=S.settings.channels[ch]||{}; return c.markup!=nul
 const cmChRate=(base,ch)=>r2(base*(1+cmMarkup(ch)/100));
 function cmAvailMap(prop,groups,from,days){
   const out={}; const end=addDays(from,days);
-  for(const g of groups){ const arr=new Array(days).fill(g.units.length); const ids=new Set(g.units.map(u=>u.id));
-    for(const b of S.bookings){ const held=bedsOf(b).filter(id=>ids.has(id)).length; if(!held||!LIVE(b.status)||b.checkOut<=from||b.checkIn>=end) continue;
+  for(const g of groups){ const used=[...Array(days)].map(()=>new Set()); const ids=new Set(g.units.map(u=>u.id));
+    // Nights freed by an early check-out are NOT put back on sale on the booking sites: the booked dates count here, not holdEnd().
+    for(const b of S.bookings){ const held=bedsOf(b).filter(id=>ids.has(id)); if(!held.length||!LIVE(b.status)||b.checkOut<=from||b.checkIn>=end) continue;
       const s=Math.max(0,nightsBetween(from,b.checkIn)), e=Math.min(days,nightsBetween(from,b.checkOut));
-      for(let i=s;i<e;i++) arr[i]-=held; }
-    out[g.gid]=arr.map(n=>Math.max(0,n)); }
+      for(let i=s;i<e;i++) held.forEach(id=>used[i].add(id)); }
+    out[g.gid]=used.map(x=>Math.max(0,g.units.length-x.size)); }
   return out;
 }
 function cmDesired(prop){

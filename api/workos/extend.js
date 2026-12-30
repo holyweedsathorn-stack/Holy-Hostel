@@ -5,7 +5,7 @@
  * payment goes on as "to collect", like every Work OS payment. Needs "Authorization: Bearer <WORKOS_API_SECRET>". */
 "use strict";
 const crypto = require("crypto");
-const { authorize, send, sb, doc, docs, todayBkk, validDate, monthsOf, bookingProp, shape, unitLabel, bedsOf, LIVE } = require("./_shared");
+const { authorize, send, sb, doc, docs, todayBkk, validDate, monthsOf, bookingProp, shape, unitLabel, bedsOf, holdEnd, LIVE } = require("./_shared");
 
 const PAY = {
   cash: { mk: "cash", method: "Cash", note: "Extension, taken in Work OS" },
@@ -49,7 +49,7 @@ module.exports = async (req, res) => {
     if (checkOut > b.checkOut) {
       const mineBeds = bedsOf(b);
       const others = await docs("bookings", ["data->>checkOut=gt." + b.checkIn, "data->>checkIn=lt." + checkOut]);
-      const x = others.find(o => o.id !== b.id && LIVE(o.status) && bedsOf(o).some(id => mineBeds.includes(id)) && (mineBeds.length > 1 || bedsOf(o).length > 1));
+      const x = others.find(o => o.id !== b.id && LIVE(o.status) && holdEnd(o) > b.checkIn && holdEnd(o) > o.checkIn && bedsOf(o).some(id => mineBeds.includes(id)) && (mineBeds.length > 1 || bedsOf(o).length > 1));
       if (x) {
         const bed = bedsOf(x).find(id => mineBeds.includes(id));
         const u = unitsById[bed] || (await docs("units", ["id=eq." + encodeURIComponent(bed)]))[0];

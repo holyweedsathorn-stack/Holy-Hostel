@@ -30,6 +30,9 @@ const norm = s => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
 const fd = s => new Date(s + "T00:00:00Z").toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
 const baht = n => "฿" + (Math.round(n * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// a room is only free early once staff press Check out
+const stillIn = b => (b.status === "checked_in" ? "They are still in house: if they have left, check them out first. " : "");
+
 module.exports = async (req, res) => {
   if (req.method !== "POST") return send(res, 405, { ok: false, code: "method_not_allowed" });
   if (!authorize(req, res)) return;
@@ -100,7 +103,7 @@ module.exports = async (req, res) => {
     const u = m.unit;
     // the database function below only compares each booking's first bed, so check the extra ones here
     const held = open.find(b => bedsOf(b).slice(1).includes(u.id) && b.checkIn < checkOut);
-    if (held) return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${held.guestName || "another guest"} (${fd(held.checkIn)} → ${fd(held.checkOut)}) in the PMS. Pick another room or bed.` });
+    if (held) return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${held.guestName || "another guest"} (${fd(held.checkIn)} → ${fd(held.checkOut)}) in the PMS. ${stillIn(held)}Pick another room or bed.` });
     const nights = nightsBetween(checkIn, checkOut);
     const amount = Math.round(Math.max(0, +body.amountThb || 0) * 100) / 100;
     const rate = amount > 0 ? Math.round(amount / nights * 100) / 100 : unitRate(u, 1);
@@ -141,7 +144,7 @@ module.exports = async (req, res) => {
     if (r.result === "already") return send(res, 200, { ok: true, already: true, booking: out(Object.assign({ id }, r.booking)) });
     if (r.result === "room_taken") {
       const c = r.clash || {};
-      return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${c.guestName || "another guest"} (${fd(c.checkIn)} → ${fd(c.checkOut)}) in the PMS. Pick another room or bed.` });
+      return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${c.guestName || "another guest"} (${fd(c.checkIn)} → ${fd(c.checkOut)}) in the PMS. ${stillIn(c)}Pick another room or bed.` });
     }
     return send(res, 502, { ok: false, code: "pms_error", message: "Couldn't add the booking to the PMS right now." });
   } catch (e) {
