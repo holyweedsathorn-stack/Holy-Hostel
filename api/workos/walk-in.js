@@ -16,7 +16,7 @@
 const crypto = require("crypto");
 const {
   authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween,
-  bookingProp, closedMonthsHit, shape, unitRate, unitLabel, matchUnit, propOf,
+  bookingProp, closedMonthsHit, shape, unitRate, unitLabel, matchUnit, propOf, bedsOf,
 } = require("./_shared");
 
 // Work OS booking source -> PMS channel
@@ -98,6 +98,9 @@ module.exports = async (req, res) => {
         : `No PMS room matches ${place}. Add the booking in the PMS.` });
     }
     const u = m.unit;
+    // the database function below only compares each booking's first bed, so check the extra ones here
+    const held = open.find(b => bedsOf(b).slice(1).includes(u.id) && b.checkIn < checkOut);
+    if (held) return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${held.guestName || "another guest"} (${fd(held.checkIn)} → ${fd(held.checkOut)}) in the PMS. Pick another room or bed.` });
     const nights = nightsBetween(checkIn, checkOut);
     const amount = Math.round(Math.max(0, +body.amountThb || 0) * 100) / 100;
     const rate = amount > 0 ? Math.round(amount / nights * 100) / 100 : unitRate(u, 1);

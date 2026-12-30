@@ -44,7 +44,7 @@ module.exports = async (req, res) => {
       const now = new Date().toISOString();
       const staff = typeof staffName === "string" && staffName.trim() ? " (" + staffName.trim().slice(0, 80) + ")" : "";
       const history = (Array.isArray(b.history) ? b.history : []).concat([{ at: now, by: null, action: "Check-in undone via Work OS" + staff }]).slice(-60);
-      const patch = { status: "confirmed", checkedInAt: null, workosStayId: null, history, updatedAt: now, updatedBy: null };
+      const patch = { status: "confirmed", checkedInAt: null, workosStayId: null, extraUnits: null, history, updatedAt: now, updatedBy: null };
       await sb("rpc/doc_merge", { method: "POST", body: JSON.stringify({ p_collection: "bookings", p_id: bookingId, p_patch: patch }) });
       return send(res, 200, { ok: true, booking: out(Object.assign({}, b, patch)) });
     }
