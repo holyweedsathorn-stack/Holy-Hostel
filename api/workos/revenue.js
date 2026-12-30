@@ -10,7 +10,7 @@
  *     commission + fees + VAT for that channel, spread over that month's nights like the estimate.
  * Read only. Needs "Authorization: Bearer <WORKOS_API_SECRET>". */
 "use strict";
-const { authorize, send, docs, todayBkk, validDate, addDays, nightsBetween, LIVE, unitProp, bedsOf } = require("./_shared");
+const { authorize, send, docs, todayBkk, validDate, addDays, nightsBetween, LIVE, unitProp, bedsOf, holdEnd } = require("./_shared");
 
 const DEF_COMM = { walkin: 0, direct: 0, booking: 15, hostelworld: 15, agoda: 15, airbnb: 3, expedia: 18, tripcom: 15 };
 const DEF_LABEL = {
@@ -92,15 +92,16 @@ module.exports = async (req, res) => {
       const s = b.checkIn > from ? b.checkIn : from, e = b.checkOut < end ? b.checkOut : end, n = nightsBetween(s, e);
       if (n <= 0) continue;
       const beds = bedsOf(b).length || 1; // one booking can hold several dorm beds; its price stays the booking's
+      const hE = holdEnd(b), held = Math.max(0, nightsBetween(s, hE < e ? hE : e)); // nights after an early check-out are free again, so not sold; the price still counts
       const hasFee = sp.fee > 0 || (b.charges || []).some(c => c.id === "ota_fee");
       const cp = hasFee ? 0 : rateOf(b.channel), rate = +b.rate || 0;
       const ch = chans[b.channel] || (chans[b.channel] = { label: labelOf(b.channel), stays: 0, nights: 0, rev: 0, comm: 0, actual: false });
-      ch.stays++; ch.nights += n * beds;
+      ch.stays++; ch.nights += held * beds;
       const cb = commBy[b.channel] || (commBy[b.channel] = dates.map(() => 0));
       for (let k = 0; k < n; k++) {
         const i = idx(s) + k;
         const nightComm = rate * cp / 100 + sp.fee / N;
-        day[i].sold += beds; if (isDorm(b)) day[i].soldDorm += beds; day[i].roomRev += rate; day[i].discounts += sp.disc / N; day[i].comm += nightComm;
+        if (k < held) { day[i].sold += beds; if (isDorm(b)) day[i].soldDorm += beds; } day[i].roomRev += rate; day[i].discounts += sp.disc / N; day[i].comm += nightComm;
         cb[i] += nightComm; ch.rev += rate;
       }
     }

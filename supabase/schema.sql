@@ -191,6 +191,16 @@ end $$;
 revoke all on function public.workos_set_booking_status(text, text, text) from public, anon, authenticated;
 grant execute on function public.workos_set_booking_status(text, text, text) to service_role;
 
+-- The date a booking's room or beds are free from: its check-out date, or the Bangkok day Check out was
+-- pressed if that was earlier (holdEnd() in index.html). The booked dates and price never change.
+create or replace function public.booking_hold_end(d jsonb) returns text
+language sql stable set search_path = public as $$
+  select case
+    when d->>'status' = 'checked_out' and coalesce(d->>'checkedOutAt', '') <> ''
+      then least(d->>'checkOut', greatest(d->>'checkIn', to_char((d->>'checkedOutAt')::timestamptz at time zone 'Asia/Bangkok', 'YYYY-MM-DD')))
+    else d->>'checkOut' end
+$$;
+
 -- A walk-in checked in on Work OS: create the booking (already checked in) unless that room or bed
 -- is taken for those nights. p_doc is the whole booking, built by api/workos/walk-in.js in the same
 -- shape the PMS itself saves. Sending the same walk-in again returns the existing booking, never a second one.
@@ -216,7 +226,8 @@ begin
     -- same rule as conflictsFor() in index.html: every booking that isn't cancelled / no-show holds its dates
     and coalesce(data->>'status', '') not in ('cancelled', 'no_show', 'void')
     and data->>'checkIn' < p_doc->>'checkOut'
-    and data->>'checkOut' > p_doc->>'checkIn'
+    and public.booking_hold_end(data) > p_doc->>'checkIn'
+    and public.booking_hold_end(data) > data->>'checkIn'
   order by data->>'checkIn'
   limit 1;
   if found then
@@ -264,7 +275,8 @@ begin
     and data->>'unitId' = d->>'unitId'
     and coalesce(data->>'status', '') not in ('cancelled', 'no_show', 'void')
     and data->>'checkIn' < p_check_out
-    and data->>'checkOut' > d->>'checkIn'
+    and public.booking_hold_end(data) > d->>'checkIn'
+    and public.booking_hold_end(data) > data->>'checkIn'
   order by data->>'checkIn'
   limit 1;
   if found then

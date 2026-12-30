@@ -89,6 +89,12 @@ function balanceOf(b) {
 }
 // every bed a booking holds: unitId, plus extraUnits when a dorm booking has one bed per guest (bedsOf in index.html)
 const bedsOf = b => [...new Set([b.unitId].concat(b.extraUnits || []).filter(Boolean))];
+// the date a booking's room/beds are free from: its check-out date, or the day Check out was pressed if earlier (holdEnd in index.html)
+function holdEnd(b) {
+  if (b.status !== "checked_out" || !b.checkedOutAt || isNaN(new Date(b.checkedOutAt))) return b.checkOut;
+  const d = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date(b.checkedOutAt));
+  return d < b.checkOut ? (d > b.checkIn ? d : b.checkIn) : b.checkOut;
+}
 const unitProp = u => (u && u.prop) || "sathorn";
 const bookingProp = (b, unitsById) => b.prop || unitProp(unitsById[b.unitId]);
 function monthsOf(ci, co) { const out = []; if (!validDate(ci) || !validDate(co)) return out; for (let ym = ci.slice(0, 7); ym <= addDays(co, -1).slice(0, 7); ym = ymAdd(ym, 1)) out.push(ym); return out; }
@@ -149,6 +155,6 @@ function matchUnit(units, prop, roomNumber, bedNumber) {
 }
 
 module.exports = {
-  authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween, LIVE, balanceOf, bookingProp, bedsOf,
+  authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween, LIVE, balanceOf, bookingProp, bedsOf, holdEnd,
   closedMonthsHit, monthsOf, shape, unitRate, unitLabel, unitProp, matchUnit, PROPS, propOf,
 };

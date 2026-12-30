@@ -1,7 +1,8 @@
 /* POST /api/workos/booking-status
  * Body: { bookingId, action: "check_in" | "check_out" | "undo_check_in", staffName, allowBalance }
  * Marks a booking checked in / out from Work OS, or undoes a check-in (back to confirmed). Needs "Authorization: Bearer <WORKOS_API_SECRET>".
- * Anything that changes dates or money (early arrival, early departure, closed month) is refused:
+ * An early check-out frees the room/beds from that day and changes no dates or money.
+ * Anything that changes dates or money (early arrival, closed month) is refused:
  * staff do those in the PMS, where the usual prompts handle them. */
 "use strict";
 const { authorize, send, sb, doc, docs, todayBkk, balanceOf, closedMonthsHit, shape } = require("./_shared");
@@ -29,7 +30,7 @@ module.exports = async (req, res) => {
     // checks only apply when the change would actually happen; repeats fall through to "already"
     if (b.status === NEED[action]) {
       if (action === "check_in" && b.checkIn > today) return refuse("early_arrival", "This guest is booked from a later date. Check them in early in the PMS.");
-      if (action === "check_out" && b.checkOut > today) return refuse("early_departure", "This guest is leaving early. Check them out in the PMS so the stay can be shortened.");
+      // leaving early is fine: the room/beds are free from now (holdEnd), the booked dates and price stay as they are
       const closed = closedMonthsHit(b, unitsById, settings);
       if (closed.length) return refuse("month_closed", "This stay is in a closed month (" + closed.join(", ") + "). The owner has to do this in the PMS.");
       const balance = balanceOf(b);
