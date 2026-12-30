@@ -846,7 +846,7 @@ function vTodayLive(){
     <div class="kpi"><span class="label">Unpaid in house</span><span class="v ${owed>0?"due":""}">${money(owed)}</span><span class="s">${inhouse.length} stay${inhouse.length===1?"":"s"} in house</span></div>
   </section>
   ${collectedToday()}
-  ${(()=>{const ob=propBookings().filter(b=>b.overbooked&&LIVE(b.status)&&b.checkOut>=T);return ob.length?`<section class="panel" style="border-color:var(--bad)"><div class="panel-h"><h3 style="color:var(--bad)">OTA overbooking</h3><span class="muted">No free room or bed was left when these came in. Move them on the Calendar or contact the guest.</span></div><div class="rows">${ob.map(b=>rowHtml(b,"ob")).join("")}</div></section>`:"";})()}
+  ${(()=>{const ob=propBookings().filter(b=>b.overbooked&&LIVE(b.status)&&b.checkOut>=T);return ob.length?`<section class="panel" style="border-color:var(--bad)"><div class="panel-h"><h3 style="color:var(--bad)">Needs a room or bed</h3><span class="muted">There wasn't a free bed for every guest when these came in. Open the booking and choose a room or bed, or contact the guest.</span></div><div class="rows">${ob.map(b=>rowHtml(b,"ob")).join("")}</div></section>`:"";})()}
   ${late.length||over.length?`<section class="panel"><div class="panel-h"><h3>Needs attention</h3></div>
     ${late.length?`<div class="rows">${late.map(b=>rowHtml(b,"late")).join("")}</div>`:""}
     ${over.length?`<div class="rows">${over.map(b=>rowHtml(b,"over")).join("")}</div>`:""}</section>`:""}
@@ -927,7 +927,7 @@ function rowHtml(b,kind){
     if(kind==="ih"||kind==="arr"&&b.status==="checked_in") action=undo;
     if(kind==="late") action=`<button class="btn small" data-act="checkin" data-id="${b.id}">Check in</button><button class="btn small danger" data-act="noshow" data-id="${b.id}">No-show</button>`;
   }
-  const note = kind==="ob"?`<span class="pill st-no_show">Overbooked · ${esc(chanLabel(b.channel))}</span>`: kind==="late"?`<span class="pill st-no_show">Was due ${esc(fd(b.checkIn))}</span>`: kind==="over"?`<span class="pill st-no_show">Was due out ${esc(fd(b.checkOut))}</span>`:`<span class="pill st-${b.status}">${STATUS[b.status]}</span>`;
+  const note = kind==="ob"?`<span class="pill st-no_show">Needs a ${u&&u.type!=="dorm"?"room":"bed"} · ${esc(chanLabel(b.channel))}</span>`: kind==="late"?`<span class="pill st-no_show">Was due ${esc(fd(b.checkIn))}</span>`: kind==="over"?`<span class="pill st-no_show">Was due out ${esc(fd(b.checkOut))}</span>`:`<span class="pill st-${b.status}">${STATUS[b.status]}</span>`;
   return `<div class="row">
     <div class="who" data-act="open" data-id="${b.id}"><b>${esc(b.guestName||"Guest")}</b><small>${esc(bedsLabel(b))} · ${esc(fd(b.checkIn))} → ${esc(fd(b.checkOut))} · ${f.n}n · ${b.guests||1} pax</small></div>
     <span class="chan">${esc(CHAN_SHORT[b.channel]||b.channel||"")}</span>${note}
@@ -1260,7 +1260,7 @@ function airbnbRows(grid,hi){
   const C={no:col("confirmation code"),st:col("status"),type:col("type"),guest:col("guest name","guest"),ci:col("start date","check-in","check in","checkin date"),co:col("end date","check-out","check out","checkout date"),
     n:col("# of nights","nights","number of nights"),book:col("booked","booking date","booked on","date"),room:col("listing","listing name","listing title"),
     gross:col("gross earnings","gross"), fee:col("service fee","host fee","host service fee","airbnb service fee"), paid:col("amount","paid out","total payout","payout","earnings")};
-  C.amt=C.gross>=0?C.gross:C.paid;
+  C.amt=C.gross>=0?C.gross:C.paid; C.ad=col("adults","# of adults"); C.kid=col("children","# of children");
   if(C.ci<0||(C.co<0&&C.n<0)||C.amt<0) throw new Error("Airbnb file found, but it's missing the start date, end date/nights or earnings column.");
   const body=grid.slice(hi+1).filter(r=>String(r[C.no]??"").trim());
   // Airbnb CSV dates are always MM/DD/YYYY (month first)
@@ -1274,7 +1274,7 @@ function airbnbRows(grid,hi){
     const ci=date(r[C.ci]); let co=C.co>=0?date(r[C.co]):""; if(!co&&ci&&C.n>=0) co=addDays(ci,parseInt(r[C.n])||0);
     const st=C.st>=0?String(r[C.st]||"").trim():"";
     by[no]={no,chName:"Airbnb",channel:"airbnb",status:st||"Confirmed",cancelled:/cancel/i.test(st),book:C.book>=0?date(r[C.book]):"",room:C.room>=0?String(r[C.room]||"").trim():"Airbnb listing",
-      guest:hgName(C.guest>=0?r[C.guest]:"")||"Airbnb guest",ci,co,...(()=>{
+      guest:hgName(C.guest>=0?r[C.guest]:"")||"Airbnb guest",ci,co,guests:Math.min(50,(C.ad>=0?Math.floor(hgNum(r[C.ad])):0)+(C.kid>=0?Math.floor(hgNum(r[C.kid])):0)),...(()=>{
         // gross earnings is the room revenue; Airbnb's service fee becomes a discount; what's left is the payout
         const v=i=>i>=0?r2(Math.abs(hgNum(r[i]))):null, g=v(C.gross), f=v(C.fee), p=v(C.paid);
         const gross=g!=null?g:r2((p||0)+(f||0));            // no gross column: paid out + fee
@@ -1305,13 +1305,14 @@ async function hgParse(file){
   const H=grid[hi].map(c=>String(c).trim().toLowerCase()), col=n=>H.findIndex(h=>h===n);
   const C={no:col("reservation number"),ch:col("channel"),st:col("status"),by:col("reserved by"),book:col("book date"),room:col("room"),guest:col("guest"),ci:col("check-in"),co:col("check-out"),n:col("nights"),tot:col("booking total amount")>=0?col("booking total amount"):col("room total amount")};
   const miss=Object.entries(C).filter(([k,v])=>v<0&&k!=="by"&&k!=="n").map(([k])=>k);
+  const pax=["guests","number of guests","adults","number of rooms"].map(col).find(i=>i>=0); // the standard report has none of these
   if(miss.length) throw new Error("Missing columns in the file: "+miss.join(", "));
   const title=String((grid[0]||[])[0]||""), propHit=propList().find(([k,p])=>p.name&&title.toLowerCase().includes(String(p.name).toLowerCase()));
   const rows=[];
   for(const r of grid.slice(hi+1)){
     const no=String(r[C.no]??"").trim(); if(!no||/summary/i.test(no)) continue;
     rows.push({no,chName:String(r[C.ch]||"").trim(),channel:hgChannel(r[C.ch]),status:String(r[C.st]||"").trim(),book:hgDate(r[C.book]),room:String(r[C.room]||"").trim(),
-      guest:hgName(r[C.guest])||hgName(r[C.by])||"OTA guest",ci:hgDate(r[C.ci]),co:hgDate(r[C.co]),total:r2(hgNum(r[C.tot]))});
+      guest:hgName(r[C.guest])||hgName(r[C.by])||"OTA guest",ci:hgDate(r[C.ci]),co:hgDate(r[C.co]),total:r2(hgNum(r[C.tot])),guests:pax===undefined?0:Math.min(50,Math.floor(hgNum(r[pax])))});
   }
   return {rows,title,prop:propHit?propHit[0]:S.prop};
 }
@@ -1448,12 +1449,20 @@ async function impUndo(logId,itemId){
 }
 function hgRoomMap(){ try{ return JSON.parse(localStorage.getItem("hh-roommap")||"{}"); }catch(e){ return {}; } }
 function hgGroupFor(room){ const m=hgRoomMap()[room]; return m==="skip"?"skip":(m||hgGroup(room)); }
+// Which dorm the file asks for: by room number ("Dorm - 201 (Male)"), or by women / men in the name. [] = the file doesn't say.
+const hgSex=s=>/female|women|ladies/i.test(s)?"f":/\bmale\b|\bmen\b/i.test(s)?"m":"";
+function hgDormGroups(units,room){
+  const gs=[...new Set(units.filter(u=>u.type==="dorm").map(u=>u.group||""))], no=(String(room).match(/\b\d{3}\b/)||[])[0];
+  const byNo=no?gs.filter(g=>new RegExp("\\b"+no+"\\b").test(g)):[]; if(byNo.length) return byNo;
+  const sex=hgSex(room); return sex?gs.filter(g=>hgSex(g)===sex):[];
+}
+/* Each guest gets their own bed: a dorm booking takes one bed per guest, all in one dorm. Nothing is ever put on a bed someone else holds.
+ * Beds are handed out in this order: guests already in house, what staff chose in this preview (HG.edits, latest first), beds that
+ * bookings already have (in this preview or in the PMS), then the rest. A booking left short is still imported, without a bed (it shows on Today to sort out). */
 function hgPlan(parsed){
   const prop=parsed.prop, units=S.units.filter(u=>unitProp(u)===prop&&u.active!==false).sort((a,b)=>(a.order??0)-(b.order??0));
-  const pool=g=>{ const us=units.filter(u=>u.type===g); return g==="dorm"?us.filter(u=>/401/.test(u.group||"")).concat(us.filter(u=>!/401/.test(u.group||""))):us; };
-  const taken=S.bookings.filter(b=>LIVE(b.status)).flatMap(b=>(b.unitId?bedsOf(b):[b.unitId]).map(unitId=>({id:b.id,unitId,checkIn:b.checkIn,checkOut:holdEnd(b)})));
-  const busy=(uid,ci,co,except)=>taken.some(t=>t.id!==except&&t.unitId===uid&&t.checkIn<co&&ci<t.checkOut&&t.checkIn<t.checkOut);
-  const items=[], seen=new Set();
+  const pool=g=>units.filter(u=>u.type===g), edits=HG.edits||{};
+  const items=[], seen=new Set(), imp=[];
   for(const r of parsed.rows.slice().sort((a,b)=>a.ci.localeCompare(b.ci))){
     const id="hg_"+r.no.replace(/[^A-Za-z0-9_-]/g,"").slice(0,60), g=hgGroupFor(r.room), ex=S.bookings.find(b=>b.id===id);
     const it={r,id,ex,group:g,action:"new",note:""};
@@ -1462,50 +1471,138 @@ function hgPlan(parsed){
     if(g==="skip"){ it.action="skip"; it.note="Room set to skip"; items.push(it); continue; }
     if(!validDate(r.ci)||!validDate(r.co)||r.co<=r.ci){ it.action="error"; it.note="Bad dates"; items.push(it); continue; }
     if(!g||!pool(g).length){ it.action="error"; it.note=g?`No ${TYPES[g].toLowerCase()} set up in this location`:`Unknown room "${r.room}"`; items.push(it); continue; }
-    const n=nightsBetween(r.ci,r.co);
     const cl=monthsOf(r.ci,r.co).filter(ym=>closedInfo(prop,ym));
     if(cl.length&&!S.isAdmin){ it.action="skip"; it.note=`${cl.map(monthName).join(", ")} closed`; items.push(it); continue; }
     if(cl.length) it.note=`In closed ${cl.map(monthName).join(", ")}`;
     if(!ex){ const dup=S.bookings.find(b=>!b.id.startsWith("hg_")&&!isCancel(b.status)&&b.checkIn===r.ci&&b.checkOut===r.co&&(b.channel===r.channel||!b.channel)&&hgKey(b.guestName)&&(hgKey(b.guestName).includes(hgKey(r.guest).slice(0,5))||hgKey(r.guest).includes(hgKey(b.guestName).slice(0,5))));
       if(dup){ it.action="dup"; it.note="Already in PMS (entered by hand)"; it.dupId=dup.id; items.push(it); continue; } }
-    let unit=ex&&unitById(ex.unitId)&&unitById(ex.unitId).type===g&&(ex.status==="checked_out"||!busy(ex.unitId,r.ci,r.co,id))?unitById(ex.unitId):pool(g).find(u=>!busy(u.id,r.ci,r.co,id));
-    it.over=!unit; if(!unit) unit=pool(g)[0]; it.unit=unit;
-    const idx=taken.findIndex(t=>t.id===id); const row={id,unitId:unit.id,checkIn:r.ci,checkOut:ex?holdEnd(Object.assign({},ex,{checkIn:r.ci,checkOut:r.co})):r.co}; if(idx>=0) taken[idx]=row; else taken.push(row);
-    it.total=r.total; it.n=n;
-    if(ex){ const otaP=(ex.payments||[]).find(p=>String(p.id).startsWith("hg_")); const same=ex.checkIn===r.ci&&ex.checkOut===r.co&&ex.channel===r.channel&&Math.abs(folio(ex).room-r.total)<0.01&&ex.guestName===r.guest&&(!otaP||otaP.payoutId||Math.abs(+otaP.amount-(r.payout!=null?r.payout:r.total))<0.01)&&(((ex.charges||[]).find(c=>c.id==="ota_fee")||{}).src==="payout"&&!r.fee||Math.abs(-((ex.charges||[]).find(c=>c.id==="ota_fee")||{amount:0}).amount-(+r.fee||0))<0.01)&&ex.unitId===unit.id&&!isCancel(ex.status);
-      it.action=same?"same":"update"; if(isCancel(ex.status)&&!same) it.note="Was cancelled in PMS; will be restored"; }
-    items.push(it);
+    it.total=r.total; it.n=nightsBetween(r.ci,r.co); items.push(it); imp.push(it);
   }
   const books=parsed.rows.map(r=>r.book).filter(validDate).sort(), bFrom=books[0], bTo=books[books.length-1];
   const ids=new Set(items.map(i=>i.id));
   const chans=new Set(parsed.rows.map(r=>r.channel));
   const missing=bFrom?S.bookings.filter(b=>b.id.startsWith("hg_")&&!ids.has(b.id)&&LIVE(b.status)&&chans.has(b.channel)&&b.hgBookDate>=bFrom&&b.hgBookDate<=bTo&&(b.prop||unitProp(unitById(b.unitId)))===prop):[];
-  return {prop,items,missing,bFrom,bTo,title:parsed.title,source:parsed.source||"Hoteliers Guru"};
+
+  /* who holds which bed: first every booking this import doesn't touch (ones it cancels give theirs up) */
+  const inFile=new Set(imp.map(i=>i.id)), going=new Set(items.filter(i=>i.action==="cancel").map(i=>i.id).concat(HG.cancelMissing?missing.map(b=>b.id):[]));
+  const claims=S.bookings.filter(b=>LIVE(b.status)&&!inFile.has(b.id)&&!going.has(b.id)).flatMap(b=>bedsOf(b).map(unitId=>({id:b.id,unitId,checkIn:b.checkIn,checkOut:holdEnd(b),name:b.guestName,status:b.status})));
+  const holder=(uid,it)=>claims.find(c=>c.id!==it.id&&c.unitId===uid&&c.checkIn<c.checkOut&&c.checkIn<it.till&&it.r.ci<c.checkOut);
+  const hold=(it,uid)=>{ it.beds.push(uid); claims.push({id:it.id,unitId:uid,checkIn:it.r.ci,checkOut:it.till,name:it.r.guest,it}); };
+  const take=(it,uid)=>{ const u=unitById(uid); if(!u||it.beds.includes(uid)||it.beds.length>=it.need||holder(uid,it)) return; if(it.beds.length&&(u.group||"")!==(unitById(it.beds[0]).group||"")) return; hold(it,uid); };
+  const nightly=imp.filter(i=>i.group==="dorm").map(i=>i.total/i.n).filter(x=>x>0).sort((a,b)=>a-b);
+  for(const it of imp){
+    const {r,ex,group:g}=it, e=it.edit=edits[it.id], had=ex?bedsOf(ex):[], ru=ex&&unitById(ex.unitId);
+    it.beds=[]; it.till=ex?holdEnd(Object.assign({},ex,{checkIn:r.ci,checkOut:r.co})):r.co;
+    it.done=!!ex&&(ex.status==="checked_out"||ex.status==="no_show"); it.house=!!ex&&ex.status==="checked_in";
+    // keep the room staff gave it, unless the OTA booking was changed to another room type or dorm since
+    it.keep=!!ru&&(it.house||it.done||(ex.hgRoom?ex.hgRoom===r.room:ru.type===g));
+    const first=e&&e.beds&&e.beds[0]?unitById(e.beds[0]):it.keep?ru:null; it.type=(first||{type:g}).type;
+    const g0=ex?+ex.guests||1:1; // the file's own guest number (Airbnb) only fills in a booking nobody has set yet
+    it.guests=e?e.guests:Math.max(1,ex&&(ex.status!=="confirmed"||g0>1)?g0:r.guests||1,it.type==="dorm"?had.length:1);
+    it.need=it.done?had.length:it.type!=="dorm"?1:ex&&ex.groupId&&!e?Math.max(1,had.length):it.guests;
+    if(it.done){ it.beds=had.slice(); if(LIVE(ex.status)) had.forEach(uid=>claims.push({id:it.id,unitId:uid,checkIn:r.ci,checkOut:it.till,name:r.guest,status:ex.status})); }
+    const typical=nightly.length>=3?nightly[Math.floor((nightly.length-1)/2)]:unitRate(first||pool("dorm")[0],1);
+    const like=it.type==="dorm"&&typical>0?Math.round(it.total/it.n/typical):1; // the Hoteliers Guru report has no guest number, but a price for several beds shows
+    it.like=!it.done&&!e&&it.guests===1&&like>1&&it.total/it.n/typical>=1.7?like:0;
+  }
+  const live=imp.filter(i=>!i.done), own=i=>{ if(i.keep) bedsOf(i.ex).forEach(uid=>take(i,uid)); };
+  const house=live.filter(i=>i.house&&!i.edit), edited=live.filter(i=>i.edit).sort((a,b)=>b.edit.seq-a.edit.seq), conf=live.filter(i=>i.ex&&!i.house&&!i.edit), fresh=live.filter(i=>!i.ex&&!i.edit);
+  house.forEach(own); edited.forEach(i=>i.edit.beds.forEach(uid=>take(i,uid))); 
+  live.forEach(i=>{ if(!(i.edit&&i.edit.later)) ((HG.prev||{})[i.id]||[]).forEach(uid=>take(i,uid)); }); // everyone else stays where the preview had them
+  conf.forEach(own);
+  for(const it of house.concat(conf,edited.slice(1),fresh,edited.slice(0,1))){ // the row just changed comes last, so adding guests there never takes someone else's bed
+    if(it.edit&&it.edit.later) continue; // staff chose "decide later"
+    const at=unitById(it.beds[0]||(it.edit&&it.edit.beds[0])||(it.keep?it.ex.unitId:""));
+    if(it.type!=="dorm"){ pool(it.type).forEach(u=>take(it,u.id)); continue; }
+    if(at&&at.type==="dorm"){ pool("dorm").filter(u=>(u.group||"")===(at.group||"")).forEach(u=>take(it,u.id)); continue; }
+    // the dorm named in the file; another one only when neither is for women or men only
+    const all=[...new Set(pool("dorm").map(u=>u.group||""))].sort((a,b)=>/401/.test(b)-/401/.test(a)), want=hgDormGroups(units,it.r.room);
+    if(!want.length) it.note=[it.note,"The file doesn't say which dorm, please check"].filter(Boolean).join(" · ");
+    const gs=!want.length?all:want.concat(want.some(hgSex)?[]:all.filter(g=>!want.includes(g)&&!hgSex(g)));
+    const free=g=>pool("dorm").filter(u=>(u.group||"")===g&&!holder(u.id,it));
+    const best=gs.find(g=>free(g).length>=it.need)??gs.slice().sort((a,b)=>free(b).length-free(a).length)[0];
+    if(best!==undefined) free(best).forEach(u=>take(it,u.id));
+  }
+  for(const it of imp){
+    const {r,ex}=it, had=ex?bedsOf(ex):[];
+    if(it.house&&!it.beds.length&&had.length&&!it.edit){ it.beds=had.slice(0,it.need); it.clash=true; } // someone sleeping there is never taken off their bed
+    it.short=it.clash?1:Math.max(0,it.need-it.beds.length); it.over=it.short>0; it.unit=unitById(it.beds[0]);
+    const sameBeds=(ex&&ex.unitId||"")===(it.beds[0]||"")&&had.slice().sort().join()===it.beds.slice().sort().join();
+    const say=t=>{ it.note=[it.note,t].filter(Boolean).join(" · "); };
+    if(ex&&!isCancel(ex.status)&&!it.edit&&!it.done&&had.length&&had.some(id=>!it.beds.includes(id))) say(`Was ${bedsLabel(ex)}`);
+    if(!it.done&&it.unit&&it.unit.type==="dorm"&&!it.edit){ const w=hgDormGroups(units,r.room); if(w.length&&!w.includes(it.unit.group||"")) say(`File says ${r.room}`); }
+    if(ex){ const otaP=(ex.payments||[]).find(p=>String(p.id).startsWith("hg_")); const same=ex.checkIn===r.ci&&ex.checkOut===r.co&&ex.channel===r.channel&&Math.abs(folio(ex).room-r.total)<0.01&&ex.guestName===r.guest&&(!otaP||otaP.payoutId||Math.abs(+otaP.amount-(r.payout!=null?r.payout:r.total))<0.01)&&(((ex.charges||[]).find(c=>c.id==="ota_fee")||{}).src==="payout"&&!r.fee||Math.abs(-((ex.charges||[]).find(c=>c.id==="ota_fee")||{amount:0}).amount-(+r.fee||0))<0.01)&&sameBeds&&(it.done||(+ex.guests||1)===it.guests&&!!ex.overbooked===it.over)&&!isCancel(ex.status);
+      it.action=same?"same":"update"; if(isCancel(ex.status)&&!same) say("Was cancelled in PMS; will be restored"); }
+  }
+  return {prop,units,holder,items,missing,bFrom,bTo,title:parsed.title,source:parsed.source||"Hoteliers Guru"};
+}
+const hgShort=P=>P.items.filter(i=>i.over&&["new","update","same"].includes(i.action));
+// Room / bed cell of the preview: number of guests and one picker per bed. A bed held by another booking in this file can be picked too: that booking then moves to a free one.
+function hgRoomCell(P,i){
+  if(!["new","update","same"].includes(i.action)||i.done||!S.canWrite) return i.unit?esc(i.beds?bedsLabel({unitId:i.beds[0],extraUnits:i.beds.slice(1)}):unitLabel(i.unit)):"—";
+  const dorm=i.type==="dorm", first=unitById(i.beds[0]||(i.edit&&i.edit.beds[0])), at=first&&first.type==="dorm"?first.group||"":null;
+  const opt=(u,cur,k)=>{ const h=u.id===cur?null:P.holder(u.id,i), fixed=h&&(!h.it||h.it.house);
+    return `<option value="${esc(u.id)}" ${u.id===cur?"selected":""} ${fixed?"disabled":""}>${esc(k?u.name:unitLabel(u))}${h?` (${fixed?"taken by":"move"} ${esc(h.name||"guest")})`:""}</option>`; };
+  const sel=k=>{ const cur=i.beds[k]||"", list=k?P.units.filter(u=>u.type==="dorm"&&(u.group||"")===at&&(u.id===cur||!i.beds.includes(u.id))):P.units;
+    const gs=[...new Set(list.map(u=>u.group||TYPES[u.type]))];
+    return `<select class="hg-bed" data-id="${esc(i.id)}" data-k="${k}" aria-label="${dorm?"Bed for guest "+(k+1):"Room"} · ${esc(i.r.guest)}" style="max-width:260px;${cur?"":"border-color:var(--bad)"}"><option value="" ${cur?"":"selected"}>${cur?"Decide later":dorm?"No bed yet, choose…":"No room yet, choose…"}</option>${gs.map(g=>`<optgroup label="${esc(g)}">${list.filter(u=>(u.group||TYPES[u.type])===g).map(u=>opt(u,cur,k)).join("")}</optgroup>`).join("")}</select>`; };
+  const n=dorm&&(i.beds.length||at!==null)?i.need:1;
+  return `<div style="display:flex;flex-direction:column;gap:5px;align-items:flex-start">${dorm?`<label style="display:inline-flex;gap:6px;align-items:center;font-size:.85rem">Guests <input type="number" class="hg-guests" data-id="${esc(i.id)}" min="1" max="50" step="1" inputmode="numeric" value="${i.guests}" style="width:64px"></label>`:""}
+    ${[...Array(n)].map((_,k)=>sel(k)).join("")}
+    ${i.over?`<span class="pill st-no_show">${i.clash?"new dates clash with another booking":dorm?`${i.short} guest${i.short===1?"":"s"} without a bed`:"no room"}</span>`:""}
+    ${i.like?`<button type="button" class="btn small" data-act="hg-like" data-id="${esc(i.id)}" data-n="${i.like}">Price looks like ${i.like} beds. Give ${i.like} beds</button>`:""}</div>`;
+}
+// Staff changed the guests or a bed in the preview: work the whole distribution out again around their choice.
+function hgEdit(id,ch){
+  const P=HG.plan, i=P&&P.items.find(x=>x.id===id); if(!i||HG.busy) return;
+  const e={guests:i.guests,beds:i.beds.slice(),seq:HG.seq=(HG.seq||0)+1,later:false};
+  if(!e.beds.length&&i.edit) e.beds=i.edit.beds.slice();
+  if(ch.guests){ e.guests=ch.guests; e.beds=e.beds.slice(0,ch.guests); }
+  if(ch.k!==undefined){ const u=unitById(ch.unit), was=unitById(e.beds[0]);
+    if(!u){ e.beds.splice(ch.k,1); e.later=true; }
+    else if(ch.k===0&&(!was||u.type!=="dorm"||was.type!=="dorm"||(u.group||"")!==(was.group||""))) e.beds=[u.id];
+    else { e.beds=e.beds.filter((x,j)=>x!==u.id||j===ch.k); if(ch.k<e.beds.length) e.beds[ch.k]=u.id; else e.beds.push(u.id); } }
+  HG.edits=Object.assign({},HG.edits,{[id]:e}); hgReplan();
+}
+function hgReplan(anew){
+  HG.prev=anew||!HG.plan?null:Object.fromEntries(HG.plan.items.filter(i=>i.beds).map(i=>[i.id,i.beds]));
+  const tw=$("#hg-tbl"), db=$("#dlg-in .dlg-b"), a=tw?tw.scrollTop:0, al=tw?tw.scrollLeft:0, d=db?db.scrollTop:0, f=document.activeElement, key=f&&f.dataset&&f.dataset.id?[f.className,f.dataset.id,f.dataset.k]:null;
+  HG.plan=hgPlan(HG.parsed); hgRender();
+  if($("#hg-tbl")){ $("#hg-tbl").scrollTop=a; $("#hg-tbl").scrollLeft=al; } const nb=$("#dlg-in .dlg-b"); if(nb) nb.scrollTop=d;
+  if(key){ const el=[...document.querySelectorAll(".hg-bed,.hg-guests")].find(x=>x.className===key[0]&&x.dataset.id===key[1]&&x.dataset.k===key[2]); if(el) el.focus({preventScroll:true}); }
 }
 // Imported stays wait as "confirmed" until staff press Check in (they then show in Today's arrivals and in Work OS "Today in the PMS"). Only stays that already ended before today come in as checked out.
 function hgStatusFor(ci,co){ return co<S.today?"checked_out":"confirmed"; }
 async function hgOpen(){
-  HG.rows=null; HG.plan=null; HG.file=""; HG.cancelMissing=false;
+  HG.rows=null; HG.plan=null; HG.file=""; HG.cancelMissing=false; HG.edits={}; HG.order=HG.prev=null;
   S.open=null; hgRender(); $("#dlg").showModal();
+}
+// Rows keep their place while staff change beds: the order is worked out once per file, bookings that need a bed first.
+function hgSorted(P){
+  const rank={error:0,cancel:1,dup:2,new:3,update:4,same:5,skip:6}, sh=new Set(hgShort(P));
+  if(!HG.order) HG.order=new Map(P.items.slice().sort((a,b)=>sh.has(b)-sh.has(a)||rank[a.action]-rank[b.action]||b.r.ci.localeCompare(a.r.ci)).map((i,n)=>[i.r,n]));
+  return P.items.slice().sort((a,b)=>HG.order.get(a.r)-HG.order.get(b.r));
 }
 function hgRender(){
   const P=HG.plan, cnt=k=>P?P.items.filter(i=>i.action===k).length:0;
   const body=P&&P.kind==="payout"?payoutRender(P):!P?`<label class="dropzone" for="hg-file" style="padding:28px 16px"><span class="dz-plus">+</span><b>Choose a Hoteliers Guru, Airbnb or Booking.com payout file</b><small>Hoteliers Guru → Reports → Reservation report → Export (.xlsx)<br>Airbnb → Reservations or Earnings → Export (.csv)<br>Booking.com extranet → Finance → Payouts → download month (.csv)</small></label><input type="file" id="hg-file" accept=".xlsx,.xls,.csv" hidden>
-      <div class="muted" style="font-size:.85rem">Bookings are matched by reservation number, so importing the same or an overlapping file again only updates what changed. Imported bookings come in as <b>awaiting collection</b> and only count as income after someone clicks <b>Collect</b> (choose Cash, Card, PromptPay or OTA Collected). Dorm guests get any free bed, 401 first.</div>${importLogHtml()}`
+      <div class="muted" style="font-size:.85rem">Bookings are matched by reservation number, so importing the same or an overlapping file again only updates what changed. Imported bookings come in as <b>awaiting collection</b> and only count as income after someone clicks <b>Collect</b> (choose Cash, Card, PromptPay or OTA Collected). Each dorm guest gets their own bed, in the dorm named in the file. You can change guests and beds before importing.</div>${importLogHtml()}`
     :`<div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
-        ${[["New",cnt("new")],["Updated",cnt("update")],["Unchanged",cnt("same")],["Cancelled",cnt("cancel")],["Already in PMS",cnt("dup")],["Problems",cnt("error")],["No free room/bed",P.items.filter(i=>i.over&&(i.action==="new"||i.action==="update")).length]].map(([l,v])=>`<div class="kpi"><span class="label">${l}</span><span class="v">${v}</span></div>`).join("")}</div>
+        ${[["New",cnt("new")],["Updated",cnt("update")],["Unchanged",cnt("same")],["Cancelled",cnt("cancel")],["Already in PMS",cnt("dup")],["Problems",cnt("error")],["Need a room/bed",hgShort(P).length]].map(([l,v])=>`<div class="kpi"><span class="label">${l}</span><span class="v">${v}</span></div>`).join("")}</div>
       <div class="muted" style="font-size:.85rem">${esc(HG.file)} · ${esc(withProp(P.prop,()=>propInfo().name))} · booked ${esc(dmy(P.bFrom))} – ${esc(dmy(P.bTo))} · ${P.items.length} reservations</div>
       ${(()=>{ const rooms={}; for(const r of HG.parsed.rows) if(!r.cancelled) rooms[r.room]=(rooms[r.room]||0)+1; const map=hgRoomMap(), keys=Object.keys(rooms), unknown=keys.some(k=>!map[k]&&!hgGroup(k));
         return `<details class="disc-tab" data-acc="hgmap" style="border:1px solid var(--line);border-radius:var(--r)" ${unknown||S.accOpen.has("hgmap")?"open":""}><summary><b>Room mapping</b><span class="muted">${unknown?"Some rooms need a choice":keys.length+" room name"+(keys.length===1?"":"s")+" matched"}</span><span class="chev">›</span></summary>
-          <div class="panel-b" style="display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:6px 12px;align-items:center">${keys.map(k=>{ const v=map[k]||hgGroup(k)||""; return `<span>${esc(k)} <small class="muted">· ${rooms[k]}</small></span><select class="hg-map" data-room="${esc(k)}"><option value="" ${v?"":"selected"}>Choose…</option><option value="rooftop" ${v==="rooftop"?"selected":""}>Rooftop private</option><option value="private" ${v==="private"?"selected":""}>Private room (202/302/402)</option><option value="dorm" ${v==="dorm"?"selected":""}>Dorm bed (any free, 401 first)</option><option value="skip" ${v==="skip"?"selected":""}>Don't import</option></select>`; }).join("")}</div></details>`; })()}
+          <div class="panel-b" style="display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:6px 12px;align-items:center">${keys.map(k=>{ const v=map[k]||hgGroup(k)||""; return `<span>${esc(k)} <small class="muted">· ${rooms[k]}</small></span><select class="hg-map" data-room="${esc(k)}"><option value="" ${v?"":"selected"}>Choose…</option><option value="rooftop" ${v==="rooftop"?"selected":""}>Rooftop private</option><option value="private" ${v==="private"?"selected":""}>Private room (202/302/402)</option><option value="dorm" ${v==="dorm"?"selected":""}>Dorm bed (the dorm in the file)</option><option value="skip" ${v==="skip"?"selected":""}>Don't import</option></select>`; }).join("")}</div></details>`; })()}
       ${P.missing.length?`<div class="warnbox"><b>${P.missing.length} imported booking${P.missing.length===1?" is":"s are"} not in this file</b> although booked in the same period, so ${P.missing.length===1?"it was":"they were"} probably cancelled on the OTA: ${P.missing.slice(0,6).map(b=>esc(b.guestName)+" ("+esc(fd(b.checkIn))+")").join(", ")}${P.missing.length>6?"…":""}
         <label class="cm-chk" style="margin-top:6px;display:flex"><input type="checkbox" id="hg-cancel" ${HG.cancelMissing?"checked":""}> Cancel ${P.missing.length===1?"it":"them"} in the PMS (removes ${P.missing.length===1?"its":"their"} OTA payment from income)</label></div>`:""}
-      <div class="tbl-wrap" style="max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:var(--r)"><table>
-        <thead><tr><th>Result</th><th>Res. no.</th><th>Channel</th><th>Guest</th><th>Room in file</th><th>PMS room / bed</th><th>Stay</th><th class="r">Paid out</th></tr></thead>
-        <tbody>${P.items.slice().sort((a,b)=>({error:0,cancel:1,dup:2,new:3,update:4,same:5,skip:6}[a.action]-{error:0,cancel:1,dup:2,new:3,update:4,same:5,skip:6}[b.action])||b.r.ci.localeCompare(a.r.ci)).map(i=>`<tr>
+      ${(()=>{ const sh=hgShort(P), lk=P.items.filter(i=>i.like).length; return sh.length?`<div class="errbox"><b>${sh.length} booking${sh.length===1?" needs":"s need"} a room or bed:</b> ${sh.slice(0,6).map(i=>esc(i.r.guest)+" ("+esc(fd(i.r.ci))+")").join(", ")}${sh.length>6?"…":""}. Choose one in the list below. You can also pick a bed another guest in this file has, and that guest moves to a free one.</div>`
+        :`<div class="muted" style="font-size:.85rem">Every guest has their own bed. Change the guests or beds below if you want a different arrangement; nothing is saved until you press Import.${lk?` <b>${lk} booking${lk===1?" looks":"s look"} like more than one bed</b> from the price: check the number of guests.`:""}</div>`; })()}
+      <div class="tbl-wrap" id="hg-tbl" style="max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:var(--r)"><table>
+        <thead><tr><th>Result</th><th>Res. no.</th><th>Channel</th><th>Guest</th><th>Room in file</th><th>PMS room / beds</th><th>Stay</th><th class="r">Paid out</th></tr></thead>
+        <tbody>${hgSorted(P).map(i=>`<tr>
           <td><span class="pill ${{new:"st-checked_in",update:"st-confirmed",same:"st-checked_out",dup:"st-pending",error:"st-cancelled",skip:"st-checked_out",cancel:"st-cancelled"}[i.action]}">${{cancel:"Cancel",new:"New",update:"Update",same:"Unchanged",dup:"Skip",error:"Problem",skip:"Skip"}[i.action]}</span>${i.note?`<br><small class="muted">${esc(i.note)}</small>`:""}</td>
           <td class="mono">${esc(i.r.no)}</td><td>${esc(i.r.chName)}</td><td>${esc(i.r.guest)}</td><td>${esc(i.r.room)}</td>
-          <td>${i.unit?esc(unitLabel(i.unit))+(i.over?` <span class="pill st-no_show">no free ${i.group==="dorm"?"bed":"room"}</span>`:""):"—"}</td>
+          <td>${hgRoomCell(P,i)}</td>
           <td class="nowrap">${esc(dmy(i.r.ci))} → ${esc(dmy(i.r.co))}</td><td class="r num">${money(i.r.payout!=null?i.r.payout:i.r.total)}${i.r.fee?`<br><small class="muted">${money(i.r.total)} − ${money(i.r.fee)} fee</small>`:""}</td></tr>`).join("")}</tbody></table></div>`;
   const todo=P?(P.kind==="payout"?cnt("apply"):cnt("new")+cnt("update")+cnt("cancel")+(HG.cancelMissing?P.missing.length:0)):0;
   $("#dlg-in").innerHTML=`<div class="dlg-h"><h2>Import bookings${P?" · "+esc(P.source):""}</h2><button class="btn ghost" data-act="hg-close" aria-label="Close">✕</button></div>
@@ -1515,11 +1612,22 @@ function hgRender(){
 }
 async function hgFile(file){
   if(!file) return; HG.file=file.name; toast("Reading file…");
-  try{ const parsed=await hgParse(file); if(!parsed.rows.length) throw new Error("No reservations found in the file."); HG.parsed=parsed; HG.plan=parsed.kind==="payout"?payoutPlan(parsed):hgPlan(parsed); hgRender(); }
+  try{ const parsed=await hgParse(file); if(!parsed.rows.length) throw new Error("No reservations found in the file."); HG.parsed=parsed; HG.edits={}; HG.order=HG.prev=null; HG.cancelMissing=false; HG.plan=parsed.kind==="payout"?payoutPlan(parsed):hgPlan(parsed); hgRender(); }
   catch(e){ toast(e.message||"Couldn't read the file."); }
 }
 async function hgImport(){
-  const P=HG.plan; if(!P||HG.busy) return; HG.busy=true; hgRender();
+  let P=HG.plan; if(!P||HG.busy) return;
+  if(P.kind!=="payout"){
+    // another tablet may have booked or checked someone out since the preview was made
+    const sig=p=>p.items.map(i=>[i.id,i.action,(i.beds||[]).join("+")].join()).join("|"), was=sig(P);
+    const fresh=()=>{ hgReplan(); P=HG.plan; if(sig(P)===was) return true; toast("Bookings changed while this was open, so some rows are different now. Check the list, then press Import again."); return false; };
+    if(!fresh()) return;
+    const sh=hgShort(P).filter(i=>i.action!=="same");
+    if(sh.length){ if(!await ask(`<p style="margin:0"><b>${sh.length} booking${sh.length===1?" has":"s have"} no room or bed for every guest yet:</b></p><ul style="margin:.5em 0 0;padding-left:1.2em">${sh.slice(0,10).map(i=>`<li>${esc(i.r.guest)}, ${esc(fd(i.r.ci))}–${esc(fd(i.r.co))}${i.type==="dorm"?` · ${i.beds.length} of ${i.need} bed${i.need===1?"":"s"}`:""}</li>`).join("")}${sh.length>10?`<li>and ${sh.length-10} more</li>`:""}</ul>
+      <p class="muted" style="margin:.5em 0 0">You can import them now and give them a room later. They stay in a red list on Today until then. Or press Cancel and choose beds first.</p>`,"Import anyway")) return;
+      if(!fresh()) return; }
+  }
+  HG.busy=true; hgRender();
   if(P.kind==="payout") return payoutImport(P);
   const work=P.items.filter(i=>i.action==="new"||i.action==="update");
   let done=0, fail=0; const log=[];
@@ -1529,11 +1637,12 @@ async function hgImport(){
     const fee=+r.fee||0, payout=r.payout!=null?r.payout:r.total;
     const pay={id:"hg_pay",mk:"ota",method:"OTA Collected",amount:payout,note:`Expected from ${r.chName}`,status:"pending",date:r.ci,expDate:r.ci,createdAt:nowIso(),by:S.uid||null};
     const feeCharge=fee>0?{id:"ota_fee",kind:"discount",desc:`Discount · ${r.chName} service fee`,amount:-fee,reason:"OTA commission",date:r.ci,by:S.uid||null}:null;
-    const data={guestName:r.guest,checkIn:r.ci,checkOut:r.co,rate:n?r.total/n:0,channel:r.channel,otaRef:r.no,unitId:i.unit.id,prop:P.prop,overbooked:!!i.over,source:"hg",hgBookDate:r.book||"",hgStatus:r.status};
+    const data={guestName:r.guest,checkIn:r.ci,checkOut:r.co,rate:n?r.total/n:0,channel:r.channel,otaRef:r.no,unitId:i.beds[0]||"",prop:P.prop,guests:i.done?+i.ex.guests||1:i.guests,overbooked:!!i.over,source:"hg",hgBookDate:r.book||"",hgStatus:r.status,hgRoom:r.room};
+    if(i.beds.length>1||(i.ex&&(i.ex.extraUnits||[]).length)) data.extraUnits=i.beds.length>1?i.beds.slice(1):null;
     const ts=nowIso(), li={id:i.id,guest:r.guest,no:r.no,ch:r.chName,ci:r.ci,co:r.co,ts};
     try{
       if(!i.ex){
-        await S.db.collection("bookings").doc(i.id).set(Object.assign({},data,{guests:1,status:hgStatusFor(r.ci,r.co),ref:r.no.slice(-8).toUpperCase(),charges:feeCharge?[feeCharge]:[],payments:[pay],notes:"",createdAt:ts,createdBy:S.uid||null,
+        await S.db.collection("bookings").doc(i.id).set(Object.assign({},data,{status:hgStatusFor(r.ci,r.co),ref:r.no.slice(-8).toUpperCase(),charges:feeCharge?[feeCharge]:[],payments:[pay],notes:"",createdAt:ts,createdBy:S.uid||null,
           history:[{at:ts,by:S.uid||null,action:`Imported from ${P.source} (${r.chName} ${r.no}) · ${fee?`${money(r.total)} − ${money(fee)} service fee = `:""}${money(payout)} awaiting collection`}]}));
         log.push(Object.assign(li,{act:"new"}));
       } else {
@@ -1597,7 +1706,7 @@ async function duplicateBooking(id){
   renderDialog(); $("#dlg").showModal(); renderThumbs(); setTimeout(()=>$("#f-checkOut-txt")?.focus(),30);
 }
 function unitOptions(sel){
-  return TYPE_ORDER.map(t=>{ const us=sortedUnits(true).filter(u=>u.type===t&&(u.active!==false||u.id===sel)); if(!us.length) return "";
+  return (sel?"":`<option value="" selected>Choose a room or bed…</option>`)+TYPE_ORDER.map(t=>{ const us=sortedUnits(true).filter(u=>u.type===t&&(u.active!==false||u.id===sel)); if(!us.length) return "";
     return `<optgroup label="${esc(TYPES[t])}">${us.map(u=>`<option value="${u.id}" ${u.id===sel?"selected":""}>${esc(unitLabel(u))} — ${esc(priceLine(u))}</option>`).join("")}</optgroup>`; }).join("");
 }
 function renderDialog(){
@@ -1740,7 +1849,7 @@ function freeBedsInGroup(u,ci,co,need,exceptId,held){
 // Beds an existing booking should hold after an edit: the same number as before, or one per guest when the number of guests of someone in house changes.
 function editBeds(b,d,u){
   if(!u||u.type!=="dorm") return {need:1,beds:[u]};
-  const need=b.status==="checked_in"&&d.guests!==(+b.guests||1)?d.guests:Math.max(1,bedsOf(b).length);
+  const need=b.overbooked?Math.max(1,d.guests):b.status==="checked_in"&&d.guests!==(+b.guests||1)?d.guests:Math.max(1,bedsOf(b).length);
   return {need,beds:freeBedsInGroup(u,d.checkIn,editEnd(b,d),need,b.id,b.extraUnits)};
 }
 // nights to check for clashes when editing: someone already checked out only needs the nights up to then
@@ -1780,7 +1889,7 @@ async function saveBooking(){
     const changes=[]; if(b.unitId!==d.unitId) changes.push("moved to "+unitLabel(unitById(d.unitId))); if(b.checkIn!==d.checkIn||b.checkOut!==d.checkOut) changes.push(`dates ${dmy(d.checkIn)} → ${dmy(d.checkOut)}`); if(+b.rate!==d.rate) changes.push("rate "+money(d.rate));
     const eu=unitById(d.unitId), xs=editBeds(b,d,eu).beds.slice(1).map(x=>x.id), had=bedsOf(b).slice(1);
     if(xs.length||had.length){ base.extraUnits=xs.length?xs:null; if(xs.slice().sort().join()!==had.slice().sort().join()) changes.push("beds "+bedsLabel({unitId:d.unitId,extraUnits:xs})); }
-    const ok=await patchBooking(b,Object.assign(base,{unitId:d.unitId,prop:unitProp(unitById(d.unitId))}),changes.length?"Edited: "+changes.join(", "):"Details edited","Saved");
+    const ok=await patchBooking(b,Object.assign(base,{unitId:d.unitId,prop:unitProp(unitById(d.unitId))},b.overbooked?{overbooked:false}:{}),changes.length?"Edited: "+changes.join(", "):"Details edited","Saved");
     if(btn) btn.disabled=false; if(ok) closeDlg();
   } else {
     const u=unitById(d.unitId);
@@ -1936,6 +2045,7 @@ async function dormCheckin(b,ci){
   const ok=await answer; yes.disabled=false;
   if(!ok||!beds.length||beds.length<n) return null;
   const patch={guests:n,unitId:beds[0].id}; if(n>1||bedsOf(b).length>1) patch.extraUnits=n>1?beds.slice(1).map(x=>x.id):null;
+  if(b.overbooked) patch.overbooked=false;
   return {patch,note:n>1||beds[0].id!==b.unitId?` · ${n} guest${n===1?"":"s"} in ${bedsLabel(patch)}`:""};
 }
 async function doStatus(id,kind){
@@ -1943,6 +2053,7 @@ async function doStatus(id,kind){
   const f=folio(b);
   if(kind==="checkin"){
     const isDorm=(unitById(b.unitId)||{}).type==="dorm";
+    if(!unitById(b.unitId)){ await tell(`<p style="margin:0"><b>${esc(b.guestName||"This guest")}</b> has no room or bed yet.</p><p class="muted" style="margin:.5em 0 0">Open the booking, choose a room or bed and press Save. Then check in.</p>`); return; }
     if(b.checkIn>S.today){ if(!await ask(`<p>${esc(b.guestName)} is booked from <b>${esc(fd(b.checkIn))}</b>. Check in early and move the arrival to today?</p>`,"Check in today")) return;
       if(isDorm){ const c=await dormCheckin(b,S.today); return c&&patchBooking(b,Object.assign({status:"checked_in",checkIn:S.today,checkedInAt:nowIso()},c.patch),"Checked in (early)"+c.note,"Checked in"); }
       const c=conflictsFor(b.unitId,S.today,b.checkOut,b.id); if(c.length){ await tell(`<p style="margin:0"><b>${esc(bedsLabel(b))}</b> is held by ${c.map(heldBy).join(", ")}.${outFirst(c)||" Move one of the bookings first."}</p>`); return; }
@@ -3353,6 +3464,7 @@ document.addEventListener("click",async e=>{
     case "hg-close": if(!HG.busy) closeDlg(); break;
     case "hg-again": HG.plan=null; hgRender(); break;
     case "hg-go": hgImport(); break;
+    case "hg-like": hgEdit(id,{guests:+el.dataset.n}); break;
     case "imp-undo": e.stopPropagation(); await impUndo(el.dataset.log,el.dataset.item||null); break;
     case "payout": editPayout(el.dataset.prop,el.dataset.ym,el.dataset.ch); break;
     case "rep-csv": if(S.repData) save(`holy-hostel-${S.rep.from}_to_${S.rep.to}.csv`,reportCsv()); break;
@@ -3395,8 +3507,10 @@ document.addEventListener("change",e=>{
   if(t.id==="prop-sel"){ CM.mapDraft={}; CM.setup=CM.setup; S._force=true; S.prop=t.value; try{localStorage.setItem("hh-prop",S.prop);}catch(_){} S.repData=null; render(); return; }
   if(t.id==="act-type"){ S.actType=t.value; const bd=$("#act-body"); if(bd) bd.innerHTML=actRowsHtml(activityFor(repProps(),S.rep.from,S.rep.to)); return; }
   if(t.id==="hg-file"){ hgFile(t.files&&t.files[0]); t.value=""; return; }
-  if(t.classList&&t.classList.contains("hg-map")){ const m=hgRoomMap(); if(t.value) m[t.dataset.room]=t.value; else delete m[t.dataset.room]; try{ localStorage.setItem("hh-roommap",JSON.stringify(m)); }catch(_){} if(HG.parsed){ S.accOpen.add("hgmap"); HG.plan=hgPlan(HG.parsed); hgRender(); } return; }
-  if(t.id==="hg-cancel"){ HG.cancelMissing=t.checked; hgRender(); return; }
+  if(t.classList&&t.classList.contains("hg-map")){ const m=hgRoomMap(); if(t.value) m[t.dataset.room]=t.value; else delete m[t.dataset.room]; try{ localStorage.setItem("hh-roommap",JSON.stringify(m)); }catch(_){} if(HG.parsed){ S.accOpen.add("hgmap"); HG.order=null; hgReplan(true); } return; }
+  if(t.id==="hg-cancel"){ HG.cancelMissing=t.checked; hgReplan(); return; }
+  if(t.classList&&t.classList.contains("hg-bed")){ hgEdit(t.dataset.id,{k:+t.dataset.k,unit:t.value}); return; }
+  if(t.classList&&t.classList.contains("hg-guests")){ const n=Math.min(50,parseInt(t.value)||0); if(n>=1) hgEdit(t.dataset.id,{guests:n}); else hgReplan(); return; }
   if(t.name==="t-mode"){ S.tMode=t.value; S.tAnchor=S.today; S.tPick=false; if(t.value==="custom"&&!validDate(S.tFrom)){ S.tFrom=addDays(S.today,-6); S.tTo=S.today; } render(); return; }
   // Custom period: keep From before To, and the range within a year so the day-by-day table stays usable.
   if((t.id==="t-from"||t.id==="t-to")&&validDate(t.value)){ if(t.id==="t-from"){ S.tFrom=t.value; if(!validDate(S.tTo)||S.tTo<t.value) S.tTo=t.value; } else { S.tTo=t.value; if(!validDate(S.tFrom)||S.tFrom>t.value) S.tFrom=t.value; }

@@ -132,16 +132,19 @@ function planCheckIn(b, units, bookings, opts) {
       : { patch: {} };
   }
   const m = opts.roomNumber ? matchUnit(units, prop, opts.roomNumber, opts.bedNumber) : {};
-  const picked = m.unit && m.unit.type === "dorm" ? m.unit : null, first = picked || own;
-  if (!first) return { patch: {} };
+  const picked = m.unit && (m.unit.type === "dorm" || !own) ? m.unit : null, first = picked || own;
+  // imported when every bed was taken, and nobody has given it one yet
+  if (!first) return { code: "room_taken", message: `${b.guestName || "This guest"} has no room or bed yet. Open the booking in the PMS and choose one, then check in.` };
   if (picked && (!own || picked.id !== own.id)) {
     const c = conflictsFor(bookings, picked.id, b.checkIn, b.checkOut, b.id)[0];
     if (c) return { code: "room_taken", message: `${unitLabel(picked)} is taken by ${c.guestName || "another guest"} (${dmyShort(c.checkIn)} → ${dmyShort(holdEnd(c))}). Pick another bed, or check that guest out first if they have left.` };
   }
+  const done = b.overbooked ? { overbooked: false } : {};
+  if (first.type !== "dorm") return { patch: Object.assign({ unitId: first.id }, done) };
   const need = opts.guests || bedsNeeded(b, bookings);
   const free = freeBedsInGroup(units, first, bookings, b.checkIn, b.checkOut, b.id, b.extraUnits);
   if (free.length < need) return { code: "not_enough_beds", message: notEnough(need, free.length, first, b.checkOut) };
-  const beds = free.slice(0, need), patch = { unitId: beds[0].id };
+  const beds = free.slice(0, need), patch = Object.assign({ unitId: beds[0].id }, done);
   if (opts.guests) patch.guests = need;
   if (need > 1 || bedsOf(b).length > 1) patch.extraUnits = need > 1 ? beds.slice(1).map(u => u.id) : null;
   return { patch };
