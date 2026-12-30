@@ -5,7 +5,7 @@
  * payment goes on as "to collect", like every Work OS payment. Needs "Authorization: Bearer <WORKOS_API_SECRET>". */
 "use strict";
 const crypto = require("crypto");
-const { authorize, send, sb, doc, docs, todayBkk, validDate, monthsOf, bookingProp, shape, unitLabel } = require("./_shared");
+const { authorize, send, sb, doc, docs, todayBkk, validDate, monthsOf, bookingProp, shape, unitLabel, bedsOf, LIVE } = require("./_shared");
 
 const PAY = {
   cash: { mk: "cash", method: "Cash", note: "Extension, taken in Work OS" },
@@ -43,6 +43,19 @@ module.exports = async (req, res) => {
       id: crypto.randomBytes(4).toString("hex"), mk: p.mk, method: p.method, amount, note: p.note,
       status: "pending", date: todayBkk(), expDate: todayBkk(), createdAt: new Date().toISOString(), by: null,
     } : null;
+
+    // The database function only compares each booking's first bed. A dorm booking can hold several
+    // (one per guest), so compare every bed of this and the other bookings before a longer stay goes in.
+    if (checkOut > b.checkOut) {
+      const mineBeds = bedsOf(b);
+      const others = await docs("bookings", ["data->>checkOut=gt." + b.checkIn, "data->>checkIn=lt." + checkOut]);
+      const x = others.find(o => o.id !== b.id && LIVE(o.status) && bedsOf(o).some(id => mineBeds.includes(id)) && (mineBeds.length > 1 || bedsOf(o).length > 1));
+      if (x) {
+        const bed = bedsOf(x).find(id => mineBeds.includes(id));
+        const u = unitsById[bed] || (await docs("units", ["id=eq." + encodeURIComponent(bed)]))[0];
+        return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${x.guestName || "another guest"} from ${fd(x.checkIn)} in the PMS, so the stay can't run to ${fd(checkOut)}. Move the booking in the PMS first.` });
+      }
+    }
 
     const r = await sb("rpc/workos_extend_booking", {
       method: "POST",

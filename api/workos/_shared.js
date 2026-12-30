@@ -87,6 +87,8 @@ function balanceOf(b) {
   const paid = (b.payments || []).filter(isIncome).reduce((s, p) => s + (+p.amount || 0), 0);
   return Math.round((total - paid) * 100) / 100;
 }
+// every bed a booking holds: unitId, plus extraUnits when a dorm booking has one bed per guest (bedsOf in index.html)
+const bedsOf = b => [...new Set([b.unitId].concat(b.extraUnits || []).filter(Boolean))];
 const unitProp = u => (u && u.prop) || "sathorn";
 const bookingProp = (b, unitsById) => b.prop || unitProp(unitsById[b.unitId]);
 function monthsOf(ci, co) { const out = []; if (!validDate(ci) || !validDate(co)) return out; for (let ym = ci.slice(0, 7); ym <= addDays(co, -1).slice(0, 7); ym = ymAdd(ym, 1)) out.push(ym); return out; }
@@ -147,6 +149,6 @@ function matchUnit(units, prop, roomNumber, bedNumber) {
 }
 
 module.exports = {
-  authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween, LIVE, balanceOf, bookingProp,
+  authorize, send, sb, docs, doc, todayBkk, validDate, addDays, nightsBetween, LIVE, balanceOf, bookingProp, bedsOf,
   closedMonthsHit, monthsOf, shape, unitRate, unitLabel, unitProp, matchUnit, PROPS, propOf,
 };
