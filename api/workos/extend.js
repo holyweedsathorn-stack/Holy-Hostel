@@ -5,7 +5,7 @@
  * payment goes on as "to collect", like every Work OS payment. Needs "Authorization: Bearer <WORKOS_API_SECRET>". */
 "use strict";
 const crypto = require("crypto");
-const { authorize, send, sb, doc, docs, todayBkk, validDate, monthsOf, bookingProp, shape, unitLabel, bedsOf, holdEnd, LIVE } = require("./_shared");
+const { authorize, send, sb, doc, docs, todayBkk, validDate, monthsOf, bookingProp, shape, unitLabel, bedsOf, conflictsFor, bookingsBetween } = require("./_shared");
 
 const PAY = {
   cash: { mk: "cash", method: "Cash", note: "Extension, taken in Work OS" },
@@ -26,7 +26,7 @@ module.exports = async (req, res) => {
   try {
     const [b, settings] = await Promise.all([doc("bookings", bookingId), doc("settings", "main")]);
     if (!b) return send(res, 404, { ok: false, code: "not_found", message: "That booking isn't in the PMS." });
-    const units = b.unitId ? await docs("units", ["id=eq." + encodeURIComponent(b.unitId)]) : [];
+    const units = await docs("units");
     const unitsById = Object.fromEntries(units.map(u => [u.id, u]));
     const out = x => shape(x, unitsById, settings, todayBkk());
 
@@ -44,16 +44,12 @@ module.exports = async (req, res) => {
       status: "pending", date: todayBkk(), expDate: todayBkk(), createdAt: new Date().toISOString(), by: null,
     } : null;
 
-    // The database function only compares each booking's first bed. A dorm booking can hold several
-    // (one per guest), so compare every bed of this and the other bookings before a longer stay goes in.
+    // A dorm booking can hold several beds (one per guest): every one has to be free for a longer stay.
     if (checkOut > b.checkOut) {
-      const mineBeds = bedsOf(b);
-      const others = await docs("bookings", ["data->>checkOut=gt." + b.checkIn, "data->>checkIn=lt." + checkOut]);
-      const x = others.find(o => o.id !== b.id && LIVE(o.status) && holdEnd(o) > b.checkIn && holdEnd(o) > o.checkIn && bedsOf(o).some(id => mineBeds.includes(id)) && (mineBeds.length > 1 || bedsOf(o).length > 1));
-      if (x) {
-        const bed = bedsOf(x).find(id => mineBeds.includes(id));
-        const u = unitsById[bed] || (await docs("units", ["id=eq." + encodeURIComponent(bed)]))[0];
-        return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(u)} is booked for ${x.guestName || "another guest"} from ${fd(x.checkIn)} in the PMS, so the stay can't run to ${fd(checkOut)}. Move the booking in the PMS first.` });
+      const others = await bookingsBetween(b.checkIn, checkOut);
+      for (const bed of bedsOf(b)) {
+        const x = conflictsFor(others, bed, b.checkIn, checkOut, b.id)[0];
+        if (x) return send(res, 409, { ok: false, code: "room_taken", message: `${unitLabel(unitsById[bed])} is booked for ${x.guestName || "another guest"} from ${fd(x.checkIn)} in the PMS, so the stay can't run to ${fd(checkOut)}. Move the booking in the PMS first.` });
       }
     }
 

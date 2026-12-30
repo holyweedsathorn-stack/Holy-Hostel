@@ -191,15 +191,30 @@ end $$;
 revoke all on function public.workos_set_booking_status(text, text, text) from public, anon, authenticated;
 grant execute on function public.workos_set_booking_status(text, text, text) to service_role;
 
--- The date a booking's room or beds are free from: its check-out date, or the Bangkok day Check out was
--- pressed if that was earlier (holdEnd() in index.html). The booked dates and price never change.
+-- Same rules as index.html: every bed a booking holds (bedsOf), and the date it stops holding them (holdEnd):
+-- its check-out date, or the Bangkok day staff pressed Check out when the guest left early.
+create or replace function public.booking_beds(d jsonb) returns text[]
+language sql immutable set search_path = public as $$
+  select array(select distinct x from (
+    select d->>'unitId' as x
+    union all
+    select jsonb_array_elements_text(case when jsonb_typeof(d->'extraUnits') = 'array' then d->'extraUnits' else '[]'::jsonb end)
+  ) t where coalesce(x, '') <> '')
+$$;
 create or replace function public.booking_hold_end(d jsonb) returns text
 language sql stable set search_path = public as $$
-  select case
-    when d->>'status' = 'checked_out' and coalesce(d->>'checkedOutAt', '') <> ''
-      then least(d->>'checkOut', greatest(d->>'checkIn', to_char((d->>'checkedOutAt')::timestamptz at time zone 'Asia/Bangkok', 'YYYY-MM-DD')))
+  select case when d->>'status' = 'checked_out' and coalesce(d->>'checkedOutAt', '') <> ''
+    then greatest(d->>'checkIn', least(d->>'checkOut', to_char((d->>'checkedOutAt')::timestamptz at time zone 'Asia/Bangkok', 'YYYY-MM-DD')))
     else d->>'checkOut' end
 $$;
+-- one booking at a time per bed, always locked in the same order
+create or replace function public.lock_beds(beds text[]) returns void
+language plpgsql set search_path = public as $$
+declare x text;
+begin
+  for x in select unnest(beds) order by 1 loop perform pg_advisory_xact_lock(hashtext('workos-unit:' || x)); end loop;
+end $$;
+revoke all on function public.lock_beds(text[]) from public, anon, authenticated;
 
 -- A walk-in checked in on Work OS: create the booking (already checked in) unless that room or bed
 -- is taken for those nights. p_doc is the whole booking, built by api/workos/walk-in.js in the same
@@ -214,20 +229,20 @@ begin
      or p_doc->>'checkOut' <= p_doc->>'checkIn' then
     raise exception 'Walk-in needs a unit and valid dates' using errcode = '22023';
   end if;
-  -- one walk-in at a time per unit, so two can't both pass the free-room check
-  perform pg_advisory_xact_lock(hashtext('workos-unit:' || (p_doc->>'unitId')));
+  -- one walk-in at a time per bed, so two can't both pass the free-room check
+  perform public.lock_beds(public.booking_beds(p_doc));
 
   select data into existing from public.docs where collection = 'bookings' and id = p_id;
   if found then return jsonb_build_object('result', 'already', 'booking', existing); end if;
 
   select id, data into clash from public.docs
   where collection = 'bookings'
-    and data->>'unitId' = p_doc->>'unitId'
-    -- same rule as conflictsFor() in index.html: every booking that isn't cancelled / no-show holds its dates
+    -- same rule as conflictsFor() in index.html: every booking that isn't cancelled / no-show holds its beds until it's checked out
     and coalesce(data->>'status', '') not in ('cancelled', 'no_show', 'void')
     and data->>'checkIn' < p_doc->>'checkOut'
-    and public.booking_hold_end(data) > p_doc->>'checkIn'
-    and public.booking_hold_end(data) > data->>'checkIn'
+    and data->>'checkOut' > p_doc->>'checkIn'
+    and public.booking_beds(data) && public.booking_beds(p_doc)
+    and public.booking_hold_end(data) > greatest(p_doc->>'checkIn', data->>'checkIn')
   order by data->>'checkIn'
   limit 1;
   if found then
@@ -256,7 +271,7 @@ declare
 begin
   select data into d from public.docs where collection = 'bookings' and id = p_id;
   if not found then return jsonb_build_object('result', 'not_found'); end if;
-  perform pg_advisory_xact_lock(hashtext('workos-unit:' || coalesce(d->>'unitId', '')));
+  perform public.lock_beds(public.booking_beds(d));
   select data into d from public.docs where collection = 'bookings' and id = p_id for update;
 
   if coalesce(d->>'status', '') not in ('confirmed', 'checked_in') then
@@ -272,11 +287,11 @@ begin
   -- same rule as conflictsFor() in index.html, ignoring this booking itself
   select id, data into clash from public.docs
   where collection = 'bookings' and id <> p_id
-    and data->>'unitId' = d->>'unitId'
     and coalesce(data->>'status', '') not in ('cancelled', 'no_show', 'void')
     and data->>'checkIn' < p_check_out
-    and public.booking_hold_end(data) > d->>'checkIn'
-    and public.booking_hold_end(data) > data->>'checkIn'
+    and data->>'checkOut' > d->>'checkIn'
+    and public.booking_beds(data) && public.booking_beds(d)
+    and public.booking_hold_end(data) > greatest(d->>'checkIn', data->>'checkIn')
   order by data->>'checkIn'
   limit 1;
   if found then
